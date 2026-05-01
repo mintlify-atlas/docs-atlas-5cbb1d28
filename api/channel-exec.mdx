@@ -1,0 +1,294 @@
+---
+title: "ChannelExec reference — remote command execution"
+description: "Complete API reference for ChannelExec: run a single command on a remote host, capture stdout and stderr separately, and retrieve the exit status."
+---
+
+`ChannelExec` opens a non-interactive SSH session that runs exactly one command on the remote host. Open it via `session.openChannel("exec")`, set the command, attach streams, call `connect()`, and read the output. The channel closes automatically when the remote process exits.
+
+```java
+Channel channel = session.openChannel("exec");
+ChannelExec exec = (ChannelExec) channel;
+exec.setCommand("uname -r");
+exec.connect();
+```
+
+Unlike `ChannelShell`, no pseudo-terminal is allocated by default, so commands receive a non-interactive environment. Call `setPty(true)` before `connect()` if the command requires a TTY (for example, `sudo` with `requiretty`).
+
+---
+
+## Setting the command
+
+### `setCommand(String command)`
+
+Set the command to execute. Must be called before `connect()`.
+
+```java
+exec.setCommand("ls -la /var/log");
+```
+
+<ParamField path="command" type="String" required>
+  The shell command to run on the remote host. The string is converted to bytes using the platform default encoding.
+</ParamField>
+
+### `setCommand(byte[] command)`
+
+Raw bytes variant; use this when the command string contains characters that require a specific encoding.
+
+```java
+exec.setCommand("echo héllo".getBytes(StandardCharsets.UTF_8));
+```
+
+---
+
+## Streams
+
+### Standard output
+
+Use the inherited `channel.getInputStream()` to read stdout from the remote command.
+
+```java
+exec.setInputStream(null); // no stdin
+InputStream stdout = exec.getInputStream();
+exec.connect();
+
+byte[] buf = new byte[4096];
+int n;
+while ((n = stdout.read(buf)) != -1) {
+    System.out.write(buf, 0, n);
+}
+```
+
+### Standard error — `setErrStream` / `getErrStream`
+
+By default stderr is discarded. Capture it with one of the following methods.
+
+```java
+// Write stderr to an existing OutputStream (library closes it when done)
+exec.setErrStream(System.err);
+
+// Write stderr to an OutputStream but do not close it afterward
+exec.setErrStream(myOutputStream, true);
+
+// Or read stderr as an InputStream (call before connect())
+InputStream stderr = exec.getErrStream();
+```
+
+<ParamField path="out" type="OutputStream" required>
+  Destination for the remote process's standard error stream.
+</ParamField>
+<ParamField path="dontclose" type="boolean">
+  When `true`, the library will not close `out` after the channel disconnects. Useful when sharing streams such as `System.err`.
+</ParamField>
+
+---
+
+## Exit status
+
+### `getExitStatus()` (inherited from `Channel`)
+
+Returns the remote process's exit code. The value is `-1` until the channel has closed. Always check `channel.isClosed()` before reading the exit status.
+
+```java
+while (!channel.isClosed()) {
+    Thread.sleep(200);
+}
+int exitCode = channel.getExitStatus();
+System.out.println("Exit status: " + exitCode);
+```
+
+---
+
+## Signal delivery
+
+### `sendSignal(String signal)` (inherited from `Channel`)
+
+Send a POSIX signal to the running remote process. The signal name is specified without the `SIG` prefix.
+
+```java
+exec.sendSignal("TERM");
+exec.sendSignal("KILL");
+exec.sendSignal("HUP");
+```
+
+---
+
+## Environment variables
+
+### `setEnv(String name, String value)`
+
+Pass an environment variable to the remote command. Must be called before `connect()`. Whether the server accepts environment variables depends on its `AcceptEnv` configuration.
+
+```java
+exec.setEnv("JAVA_HOME", "/opt/java/17");
+exec.setEnv("PATH", "/opt/java/17/bin:/usr/bin:/bin");
+```
+
+<ParamField path="name" type="String" required>
+  Variable name.
+</ParamField>
+<ParamField path="value" type="String" required>
+  Variable value.
+</ParamField>
+
+### `setEnv(byte[] name, byte[] value)`
+
+Raw bytes variant for names or values that require a specific encoding.
+
+```java
+exec.setEnv("LANG".getBytes(), "ja_JP.UTF-8".getBytes());
+```
+
+---
+
+## Pseudo-terminal
+
+By default `ChannelExec` runs without a PTY. Enable one only if the command specifically requires it.
+
+### `setPty(boolean enable)`
+
+Allocate or suppress a pseudo-terminal. Must be called before `connect()`.
+
+```java
+exec.setPty(true); // allocate a PTY
+```
+
+### `setPtyType(String type)`
+
+Set the terminal type string reported to the remote host (e.g. `"xterm"`, `"vt100"`). Implies PTY allocation. Uses default dimensions of 80×24 columns/rows.
+
+```java
+exec.setPtyType("xterm");
+```
+
+### `setPtyType(String type, int col, int row, int wp, int hp)`
+
+Set the terminal type and dimensions simultaneously.
+
+```java
+exec.setPtyType("xterm-256color", 220, 50, 1760, 400);
+```
+
+<ParamField path="type" type="String" required>
+  Terminal type string.
+</ParamField>
+<ParamField path="col" type="int">
+  Terminal width in characters.
+</ParamField>
+<ParamField path="row" type="int">
+  Terminal height in characters.
+</ParamField>
+<ParamField path="wp" type="int">
+  Terminal width in pixels.
+</ParamField>
+<ParamField path="hp" type="int">
+  Terminal height in pixels.
+</ParamField>
+
+---
+
+## Agent forwarding
+
+### `setAgentForwarding(boolean enable)`
+
+Forward the local SSH agent to the remote side, enabling the remote command to authenticate to other hosts using local keys. Must be called before `connect()`.
+
+```java
+exec.setAgentForwarding(true);
+```
+
+---
+
+## Complete example
+
+The following example runs a remote command, reads both stdout and stderr concurrently, and reports the exit code. It is adapted from `examples/Exec.java` in the JSch source tree.
+
+```java
+import com.jcraft.jsch.*;
+import java.io.*;
+
+public class ExecExample {
+    public static void main(String[] args) throws Exception {
+        JSch jsch = new JSch();
+        jsch.addIdentity("/home/alice/.ssh/id_rsa");
+
+        Session session = jsch.getSession("alice", "example.com", 22);
+        session.setConfig("StrictHostKeyChecking", "no");
+        session.connect(10_000);
+
+        ChannelExec exec = (ChannelExec) session.openChannel("exec");
+
+        try {
+            exec.setCommand("find /var/log -name '*.log' -newer /tmp/marker | sort");
+
+            // Capture stderr separately
+            ByteArrayOutputStream stderrBuf = new ByteArrayOutputStream();
+            exec.setErrStream(stderrBuf);
+
+            // No stdin required
+            exec.setInputStream(null);
+
+            // Obtain stdout stream before connect()
+            InputStream stdout = exec.getInputStream();
+
+            exec.connect(5_000);
+
+            // Drain stdout
+            byte[] buf = new byte[4096];
+            int n;
+            while (true) {
+                while (stdout.available() > 0) {
+                    n = stdout.read(buf);
+                    if (n < 0) break;
+                    System.out.write(buf, 0, n);
+                }
+                if (exec.isClosed()) {
+                    // Drain any remaining bytes after channel close
+                    while (stdout.available() > 0) {
+                        n = stdout.read(buf);
+                        if (n < 0) break;
+                        System.out.write(buf, 0, n);
+                    }
+                    break;
+                }
+                Thread.sleep(100);
+            }
+
+            int exitStatus = exec.getExitStatus();
+            System.out.println("Exit status: " + exitStatus);
+
+            String stderr = stderrBuf.toString(StandardCharsets.UTF_8);
+            if (!stderr.isEmpty()) {
+                System.err.println("Stderr:\n" + stderr);
+            }
+        } finally {
+            exec.disconnect();
+            session.disconnect();
+        }
+    }
+}
+```
+
+---
+
+## Quick-reference table
+
+| Method | Declared on | Description |
+|---|---|---|
+| `setCommand(String)` | `ChannelExec` | Set the remote command string. |
+| `setCommand(byte[])` | `ChannelExec` | Set the remote command as raw bytes. |
+| `setErrStream(OutputStream)` | `ChannelExec` | Redirect stderr to an output stream. |
+| `setErrStream(OutputStream, boolean)` | `ChannelExec` | Redirect stderr; optionally keep stream open. |
+| `getErrStream()` | `ChannelExec` | Read stderr as an `InputStream`. |
+| `setEnv(String, String)` | `ChannelSession` | Set an environment variable. |
+| `setEnv(byte[], byte[])` | `ChannelSession` | Set an environment variable (raw bytes). |
+| `setPty(boolean)` | `ChannelSession` | Enable or disable PTY allocation. |
+| `setPtyType(String)` | `ChannelSession` | Set terminal type (80×24 default size). |
+| `setPtyType(String, int, int, int, int)` | `ChannelSession` | Set terminal type and size. |
+| `setAgentForwarding(boolean)` | `ChannelSession` | Forward the local SSH agent. |
+| `sendSignal(String)` | `Channel` | Send a POSIX signal to the remote process. |
+| `getExitStatus()` | `Channel` | Read the remote process exit code. |
+| `getInputStream()` | `Channel` | Read stdout from the remote command. |
+| `setInputStream(InputStream)` | `Channel` | Supply stdin to the remote command. |
+| `connect()` / `connect(int)` | `Channel` | Open the channel, with optional timeout (ms). |
+| `disconnect()` | `Channel` | Close the channel. |
+| `isClosed()` | `Channel` | `true` once the remote process has exited. |

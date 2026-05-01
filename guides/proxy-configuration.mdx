@@ -1,0 +1,144 @@
+---
+title: "Connect through HTTP and SOCKS proxies with JSch"
+description: "Route JSch SSH sessions through HTTP CONNECT, SOCKS4, and SOCKS5 proxies using ProxyHTTP, ProxySOCKS4, and ProxySOCKS5 with optional authentication."
+---
+
+When a firewall blocks direct TCP connections to port 22, you can route JSch through an intermediate proxy. JSch provides three built-in proxy implementations that handle the tunnel handshake before the SSH protocol starts: `ProxyHTTP`, `ProxySOCKS4`, and `ProxySOCKS5`.
+
+Attach any proxy to a session with `session.setProxy(...)` before calling `session.connect()`.
+
+## HTTP proxy
+
+`ProxyHTTP` uses the HTTP `CONNECT` method to ask the proxy to open a raw TCP tunnel to the SSH server. Most corporate HTTP proxies support this.
+
+```java
+import com.jcraft.jsch.JSch;
+import com.jcraft.jsch.ProxyHTTP;
+import com.jcraft.jsch.Session;
+
+JSch jsch = new JSch();
+Session session = jsch.getSession("alice", "ssh.example.com", 22);
+
+// Connect through an HTTP proxy on port 3128
+ProxyHTTP proxy = new ProxyHTTP("proxy.corp.example.com", 3128);
+session.setProxy(proxy);
+
+session.setPassword("s3cr3t");
+session.setConfig("StrictHostKeyChecking", "no");
+session.connect();
+```
+
+You can also pass `"host:port"` as a single string:
+
+```java
+ProxyHTTP proxy = new ProxyHTTP("proxy.corp.example.com:3128");
+```
+
+The default port when none is specified is `80`.
+
+### HTTP proxy with authentication
+
+If the proxy requires Basic authentication, call `setUserPasswd` before attaching the proxy to the session:
+
+```java
+ProxyHTTP proxy = new ProxyHTTP("proxy.corp.example.com", 3128);
+proxy.setUserPasswd("proxyuser", "proxypass");
+session.setProxy(proxy);
+```
+
+## SOCKS4 proxy
+
+`ProxySOCKS4` implements the SOCKS4 protocol. SOCKS4 supports TCP forwarding but does not support UDP or IPv6.
+
+```java
+import com.jcraft.jsch.ProxySOCKS4;
+
+ProxySOCKS4 proxy = new ProxySOCKS4("socks4.example.com", 1080);
+session.setProxy(proxy);
+session.connect();
+```
+
+Single-string constructor (default port is `1080`):
+
+```java
+ProxySOCKS4 proxy = new ProxySOCKS4("socks4.example.com:1080");
+```
+
+### SOCKS4 proxy with authentication
+
+SOCKS4 carries a username in its handshake. Pass credentials with `setUserPasswd`:
+
+```java
+ProxySOCKS4 proxy = new ProxySOCKS4("socks4.example.com", 1080);
+proxy.setUserPasswd("proxyuser", "proxypass");
+session.setProxy(proxy);
+```
+
+## SOCKS5 proxy
+
+`ProxySOCKS5` implements RFC 1928 (SOCKS5) and RFC 1929 (username/password authentication). SOCKS5 supports IPv6 and can resolve hostnames at the proxy, which is useful when the SSH server's hostname is not resolvable from your JVM.
+
+```java
+import com.jcraft.jsch.ProxySOCKS5;
+
+ProxySOCKS5 proxy = new ProxySOCKS5("socks5.example.com", 1080);
+session.setProxy(proxy);
+session.connect();
+```
+
+### SOCKS5 proxy with authentication
+
+```java
+ProxySOCKS5 proxy = new ProxySOCKS5("socks5.example.com", 1080);
+proxy.setUserPasswd("proxyuser", "proxypass");
+session.setProxy(proxy);
+```
+
+## Complete working example
+
+```java
+import com.jcraft.jsch.Channel;
+import com.jcraft.jsch.JSch;
+import com.jcraft.jsch.ProxyHTTP;
+import com.jcraft.jsch.Session;
+
+public class ProxyExample {
+    public static void main(String[] args) throws Exception {
+        JSch jsch = new JSch();
+        jsch.addIdentity("/home/alice/.ssh/id_ed25519");
+
+        Session session = jsch.getSession("alice", "ssh.example.com", 22);
+
+        // Route through an authenticated HTTP proxy
+        ProxyHTTP proxy = new ProxyHTTP("proxy.corp.example.com", 3128);
+        proxy.setUserPasswd("proxyuser", "proxypass");
+        session.setProxy(proxy);
+
+        session.setConfig("StrictHostKeyChecking", "no");
+        session.connect(30_000);
+
+        Channel channel = session.openChannel("shell");
+        channel.setInputStream(System.in);
+        channel.setOutputStream(System.out);
+        channel.connect();
+    }
+}
+```
+
+## Choosing between proxy types
+
+<CardGroup cols={3}>
+  <Card title="ProxyHTTP" icon="globe">
+    Use when your network allows HTTP CONNECT proxies. Works with most corporate firewalls and requires no extra software on the proxy server.
+  </Card>
+  <Card title="ProxySOCKS4" icon="network-wired">
+    Use when you have a SOCKS4 proxy available. Supports only IPv4 and TCP connections, but widely compatible.
+  </Card>
+  <Card title="ProxySOCKS5" icon="shield-halved">
+    Use when you need IPv6, hostname resolution at the proxy, or RFC 1929 credential-based authentication. The most capable option.
+  </Card>
+</CardGroup>
+
+<Info>
+  All three proxy classes implement the `com.jcraft.jsch.Proxy` interface. You can write a custom proxy class for non-standard tunnel mechanisms by implementing that interface and passing an instance to `session.setProxy(...)`.
+</Info>

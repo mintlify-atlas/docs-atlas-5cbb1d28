@@ -1,0 +1,223 @@
+---
+title: "Authenticate SSH connections with JSch"
+description: "Learn how to authenticate SSH sessions in JSch using passwords, public keys, keyboard-interactive prompts, and SSH agent forwarding."
+---
+
+JSch supports every authentication method defined by the SSH protocol. You choose a method by supplying a `UserInfo` implementation, loading an identity file, or delegating to an SSH agent. You can also constrain which methods the server is allowed to offer through the `PreferredAuthentications` session configuration key.
+
+## The UserInfo interface
+
+Nearly every authentication method calls back into a `UserInfo` object you attach to the session. Implement all six methods—JSch calls the appropriate ones depending on the negotiated auth method.
+
+```java
+import com.jcraft.jsch.UserInfo;
+
+public class MyUserInfo implements UserInfo {
+
+    @Override
+    public String getPassword() {
+        // Return the password for password authentication, or null.
+        return "s3cr3t";
+    }
+
+    @Override
+    public boolean promptPassword(String message) {
+        // Return true to proceed, false to cancel.
+        return true;
+    }
+
+    @Override
+    public String getPassphrase() {
+        // Return the private-key passphrase, or null if the key is unencrypted.
+        return null;
+    }
+
+    @Override
+    public boolean promptPassphrase(String message) {
+        return true;
+    }
+
+    @Override
+    public boolean promptYesNo(String message) {
+        // Called for host-key verification prompts.
+        return true;
+    }
+
+    @Override
+    public void showMessage(String message) {
+        System.out.println(message);
+    }
+}
+```
+
+<Note>
+  `promptYesNo` is also invoked during host-key checking. Returning `true` unconditionally bypasses that check—see the [known hosts guide](/guides/known-hosts) for a safer approach.
+</Note>
+
+## Authentication methods
+
+<Tabs>
+  <Tab title="Password">
+    Set the password directly on the session, or return it from `UserInfo.getPassword()`.
+
+    ```java
+    import com.jcraft.jsch.JSch;
+    import com.jcraft.jsch.Session;
+
+    JSch jsch = new JSch();
+    Session session = jsch.getSession("alice", "ssh.example.com", 22);
+
+    // Option 1: set the password directly
+    session.setPassword("s3cr3t");
+    session.connect();
+
+    // Option 2: supply it through UserInfo
+    session.setUserInfo(new MyUserInfo()); // getPassword() returns the password
+    session.connect();
+    ```
+
+    When you call `session.setPassword(...)`, JSch uses it without prompting `UserInfo.promptPassword`. The `UserInfo` path is useful when you want to defer reading the password until the server actually requests it.
+  </Tab>
+
+  <Tab title="Public Key">
+    Register a private-key identity with `JSch.addIdentity`, then connect. The server authenticates you by verifying your signature against the public key it already trusts.
+
+    ```java
+    import com.jcraft.jsch.JSch;
+    import com.jcraft.jsch.Session;
+
+    JSch jsch = new JSch();
+
+    // Load a key file (passphrase prompted via UserInfo if the key is encrypted)
+    jsch.addIdentity("/home/alice/.ssh/id_ed25519");
+
+    // Load a key file with an explicit passphrase
+    jsch.addIdentity("/home/alice/.ssh/id_rsa", "passphrase");
+
+    // Load a key from in-memory bytes (privateKey, publicKey, passphrase)
+    byte[] privateKeyBytes = ...; // PEM/OpenSSH bytes
+    byte[] publicKeyBytes  = ...; // optional
+    jsch.addIdentity("my-key", privateKeyBytes, publicKeyBytes, null);
+
+    Session session = jsch.getSession("alice", "ssh.example.com", 22);
+    session.setUserInfo(new MyUserInfo()); // handles promptPassphrase if needed
+    session.connect();
+    ```
+
+    JSch tries every loaded identity in order. The first one the server accepts wins.
+
+    <Tip>
+      Use `addIdentity(String name, byte[] prvkey, byte[] pubkey, byte[] passphrase)` when you store private keys in a secrets manager rather than on the filesystem.
+    </Tip>
+  </Tab>
+
+  <Tab title="Keyboard-Interactive">
+    Keyboard-interactive (`keyboard-interactive`) allows the server to send an arbitrary set of prompts—OTP codes, challenge questions, or a second password factor. Implement `UIKeyboardInteractive` alongside `UserInfo` to handle these prompts.
+
+    ```java
+    import com.jcraft.jsch.UIKeyboardInteractive;
+    import com.jcraft.jsch.UserInfo;
+
+    public class MyUserInfo implements UserInfo, UIKeyboardInteractive {
+
+        @Override
+        public String[] promptKeyboardInteractive(
+                String destination,
+                String name,
+                String instruction,
+                String[] prompt,
+                boolean[] echo) {
+
+            // `prompt` contains one entry per question the server sends.
+            // `echo[i]` is true when the answer should be shown in plaintext.
+            // Return null to cancel authentication.
+
+            String[] responses = new String[prompt.length];
+            for (int i = 0; i < prompt.length; i++) {
+                System.out.print(prompt[i]);
+                // read from console, a GUI dialog, or a token generator
+                responses[i] = readSecurely(echo[i]);
+            }
+            return responses;
+        }
+
+        // ... implement remaining UserInfo methods
+    }
+    ```
+
+    ```java
+    JSch jsch = new JSch();
+    Session session = jsch.getSession("alice", "ssh.example.com", 22);
+    session.setUserInfo(new MyUserInfo());
+    // Tell the server you prefer keyboard-interactive
+    session.setConfig("PreferredAuthentications", "keyboard-interactive");
+    session.connect();
+    ```
+
+    <Note>
+      The server controls the prompts entirely. Your `promptKeyboardInteractive` implementation must handle any number of prompts in a single round-trip, including zero prompts (where you return an empty array).
+    </Note>
+  </Tab>
+
+  <Tab title="SSH Agent">
+    Delegate key operations to a running SSH agent (`ssh-agent` on Unix/macOS, or Pageant on Windows) so private keys never leave the agent process.
+
+    ```java
+    import com.jcraft.jsch.AgentIdentityRepository;
+    import com.jcraft.jsch.IdentityRepository;
+    import com.jcraft.jsch.JSch;
+    import com.jcraft.jsch.Session;
+    import com.jcraft.jsch.SSHAgentConnector;
+    // import com.jcraft.jsch.PageantConnector; // for Windows Pageant
+
+    JSch jsch = new JSch();
+
+    // Connect to the running ssh-agent via its Unix domain socket
+    IdentityRepository irepo =
+        new AgentIdentityRepository(new SSHAgentConnector());
+    jsch.setIdentityRepository(irepo);
+
+    // On Windows, use PageantConnector instead:
+    // IdentityRepository irepo =
+    //     new AgentIdentityRepository(new PageantConnector());
+
+    Session session = jsch.getSession("alice", "ssh.example.com", 22);
+    session.setConfig("PreferredAuthentications", "publickey");
+    session.setUserInfo(new MyUserInfo());
+    session.connect();
+    ```
+
+    To forward agent access to commands running on the remote host, enable agent forwarding on the shell channel:
+
+    ```java
+    import com.jcraft.jsch.ChannelShell;
+
+    ChannelShell channel = (ChannelShell) session.openChannel("shell");
+    channel.setAgentForwarding(true);
+    channel.connect();
+    ```
+
+    <Warning>
+      Agent forwarding lets remote processes use your local agent. Only enable it when you trust the remote host, because a compromised server can use your agent to authenticate elsewhere while you are connected.
+    </Warning>
+  </Tab>
+</Tabs>
+
+## Controlling preferred authentication methods
+
+The `PreferredAuthentications` session configuration key accepts a comma-separated list of method names. JSch sends them to the server in the order you specify; methods not in the list are never attempted.
+
+```java
+// Try public-key first, fall back to keyboard-interactive, then password
+session.setConfig("PreferredAuthentications",
+    "publickey,keyboard-interactive,password");
+
+// Public-key only — reject the connection if the server does not accept it
+session.setConfig("PreferredAuthentications", "publickey");
+```
+
+Available method names match the SSH protocol identifiers: `publickey`, `password`, `keyboard-interactive`, and `gssapi-with-mic`.
+
+<Info>
+  The default order is `gssapi-with-mic,publickey,keyboard-interactive,password`. If you are not using Kerberos/GSSAPI, explicitly setting `PreferredAuthentications` speeds up connection time by skipping the GSSAPI negotiation.
+</Info>

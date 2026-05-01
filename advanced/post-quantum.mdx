@@ -1,0 +1,154 @@
+---
+title: "Post-quantum key exchange in JSch"
+description: "Use ML-KEM and sntrup761 hybrid KEX in JSch to protect SSH sessions against future quantum attacks. Requires Java 24+ or Bouncy Castle for ML-KEM support."
+---
+
+A sufficiently powerful quantum computer could break the elliptic-curve and finite-field Diffie-Hellman key exchange algorithms used in today's SSH sessions. Post-quantum (PQ) key exchange algorithms address this threat by combining a classical algorithm with a quantum-resistant primitive, so that an attacker who records today's traffic cannot decrypt it even after a quantum computer becomes available.
+
+JSch supports hybrid post-quantum key exchange algorithms based on ML-KEM (Module Lattice Key Encapsulation Mechanism, standardized as NIST FIPS 203) and NTRU Prime (`sntrup761`), enabled by default since version 0.2.22.
+
+<Info>
+  ML-KEM is the NIST FIPS 203 standard formerly known as CRYSTALS-Kyber. The `mlkem768x25519-sha256` algorithm pairs ML-KEM-768 with X25519, providing approximately 128-bit classical security and post-quantum security at NIST level 3.
+</Info>
+
+## Supported algorithms
+
+<CardGroup cols={2}>
+  <Card title="mlkem768x25519-sha256" icon="shield">
+    **Default. First in the kex list.** Combines ML-KEM-768 with X25519. Matches the OpenSSH default. Added in 0.2.22, improved in 0.2.25.
+  </Card>
+  <Card title="mlkem768nistp256-sha256" icon="shield">
+    Combines ML-KEM-768 with ECDH NIST P-256. Added in 0.2.22, improved in 0.2.25.
+  </Card>
+  <Card title="mlkem1024nistp384-sha384" icon="shield">
+    Combines ML-KEM-1024 with ECDH NIST P-384. NIST security level 5. Added in 0.2.22, improved in 0.2.25.
+  </Card>
+  <Card title="sntrup761x25519-sha512" icon="shield">
+    Combines NTRU Prime sntrup761 with X25519. Added in 0.2.22.
+  </Card>
+  <Card title="sntrup761x25519-sha512@openssh.com" icon="shield">
+    OpenSSH-namespaced variant of the sntrup761 hybrid. Added in 0.2.16.
+  </Card>
+</CardGroup>
+
+## Default kex algorithm list
+
+`mlkem768x25519-sha256` is the first entry in JSch's default `kex` configuration, so it is negotiated whenever the server also supports it:
+
+```
+mlkem768x25519-sha256,
+curve25519-sha256,
+curve25519-sha256@libssh.org,
+ecdh-sha2-nistp256,
+ecdh-sha2-nistp384,
+ecdh-sha2-nistp521,
+diffie-hellman-group-exchange-sha256,
+diffie-hellman-group16-sha512,
+diffie-hellman-group18-sha512,
+diffie-hellman-group14-sha256
+```
+
+The `CheckKexes` config key causes JSch to runtime-probe which of the algorithms in this list are actually available on the current JVM before advertising them during handshake:
+
+```
+CheckKexes = mlkem768x25519-sha256,mlkem768nistp256-sha256,
+             mlkem1024nistp384-sha384,sntrup761x25519-sha512,
+             sntrup761x25519-sha512@openssh.com,
+             curve25519-sha256,curve25519-sha256@libssh.org,
+             curve448-sha512
+```
+
+## Java version requirements
+
+<Tabs>
+  <Tab title="Java 24+">
+    ML-KEM is natively available via JEP 496 (`java.security.interfaces.MLKEMKey`). JSch uses `com.jcraft.jsch.jce.MLKEM768` and `com.jcraft.jsch.jce.MLKEM1024` on Java 24+, requiring no additional dependencies.
+
+    ```java
+    // No additional dependencies needed on Java 24+
+    JSch jsch = new JSch();
+    Session session = jsch.getSession("alice", "example.com", 22);
+    session.connect(); // negotiates mlkem768x25519-sha256 if server supports it
+    ```
+  </Tab>
+  <Tab title="Java 8–23 (Bouncy Castle)">
+    On Java versions before 24, JSch falls back to Bouncy Castle (`com.jcraft.jsch.bc.MLKEM768` / `bc.MLKEM1024`). Add `bcprov-jdk18on` to your classpath:
+
+    ```xml
+    <dependency>
+      <groupId>org.bouncycastle</groupId>
+      <artifactId>bcprov-jdk18on</artifactId>
+      <version>1.84</version>
+    </dependency>
+    ```
+
+    The `sntrup761` algorithm always requires Bouncy Castle regardless of Java version.
+  </Tab>
+</Tabs>
+
+<Warning>
+  If neither Java 24+ nor Bouncy Castle is available, the ML-KEM algorithms will fail the runtime `CheckKexes` probe and JSch will fall back to `curve25519-sha256`. Sessions remain secure but not post-quantum safe.
+</Warning>
+
+## Verifying the negotiated algorithm
+
+Enable JSch logging at `INFO` level to see the chosen kex algorithm during handshake. Alternatively, check the session's configuration after connect:
+
+```java
+import com.jcraft.jsch.*;
+
+JSch.setLogger(new Logger() {
+    @Override
+    public boolean isEnabled(int level) {
+        return level >= Logger.INFO;
+    }
+    @Override
+    public void log(int level, String message) {
+        System.out.println("[jsch] " + message);
+    }
+});
+
+JSch jsch = new JSch();
+Session session = jsch.getSession("alice", "example.com", 22);
+session.setConfig("StrictHostKeyChecking", "no");
+session.connect();
+// Log output includes: "kex: algorithm: mlkem768x25519-sha256"
+```
+
+## Restricting to post-quantum algorithms only
+
+To require a post-quantum algorithm and reject connections to servers that do not support any of them, set the `kex` config to list only PQ algorithms:
+
+```java
+JSch jsch = new JSch();
+
+// Require a post-quantum hybrid KEX; fail if server does not support any
+JSch.setConfig(
+    "kex",
+    "mlkem768x25519-sha256,"
+    + "mlkem768nistp256-sha256,"
+    + "mlkem1024nistp384-sha384,"
+    + "sntrup761x25519-sha512,"
+    + "sntrup761x25519-sha512@openssh.com"
+);
+
+Session session = jsch.getSession("alice", "example.com", 22);
+session.connect(); // throws JSchException if no PQ algorithm can be negotiated
+```
+
+You can also set this per-session rather than globally:
+
+```java
+session.setConfig(
+    "kex",
+    "mlkem768x25519-sha256,sntrup761x25519-sha512"
+);
+```
+
+## Version history
+
+| Version | Change |
+|---|---|
+| 0.2.16 | Added `sntrup761x25519-sha512@openssh.com` |
+| 0.2.22 | Added `sntrup761x25519-sha512`, `mlkem768x25519-sha256`, `mlkem768nistp256-sha256`, `mlkem1024nistp384-sha384` |
+| 0.2.25 | Added JEP 496 native ML-KEM support for Java 24+; fixed hybrid PQ/EC shared-secret encoding |

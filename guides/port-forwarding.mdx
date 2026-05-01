@@ -1,0 +1,141 @@
+---
+title: "SSH port forwarding and tunneling with JSch"
+description: "Set up local, remote, and dynamic SSH port forwarding in JSch, cancel tunnels programmatically at runtime, and chain sessions through jump hosts."
+---
+
+JSch lets you open SSH tunnels without running an external `ssh` process. You call methods on a connected `Session` to bind ports, and JSch handles all multiplexing over the single SSH connection.
+
+## Local port forwarding
+
+Local forwarding (`-L` in OpenSSH) binds a port on the machine running your JVM and forwards traffic through the SSH server to a target host and port that the server can reach.
+
+```
+JVM:lport  ──SSH tunnel──▶  SSH server  ──▶  rhost:rport
+```
+
+```java
+import com.jcraft.jsch.JSch;
+import com.jcraft.jsch.Session;
+
+JSch jsch = new JSch();
+Session session = jsch.getSession("alice", "ssh.example.com", 22);
+session.setPassword("s3cr3t");
+session.setConfig("StrictHostKeyChecking", "no");
+session.connect();
+
+// Forward local port 5433 to the database server only the SSH host can reach
+int assignedPort = session.setPortForwardingL(5433, "db.internal", 5432);
+System.out.println("Local port " + assignedPort + " → db.internal:5432");
+
+// Pass lport=0 to let the OS assign a free port
+int freePort = session.setPortForwardingL(0, "db.internal", 5432);
+System.out.println("OS-assigned local port: " + freePort);
+```
+
+Once the tunnel is open, connect your JDBC driver (or any TCP client) to `localhost:5433` and the traffic arrives at `db.internal:5432`.
+
+<Note>
+  `setPortForwardingL` returns the actual local port bound. When you pass `0`, always capture the return value—that is the port your client must connect to.
+</Note>
+
+## Remote port forwarding
+
+Remote forwarding (`-R` in OpenSSH) binds a port on the SSH server and forwards connections back through the tunnel to a host and port reachable from your JVM.
+
+```
+remote client  ──▶  SSH server:rport  ──SSH tunnel──▶  JVM  ──▶  lhost:lport
+```
+
+```java
+// Forward remote port 8080 on the SSH server to localhost:8080 in the JVM
+session.setPortForwardingR(8080, "localhost", 8080);
+System.out.println("ssh.example.com:8080 → localhost:8080");
+```
+
+This is useful when you want to expose a local development service through a remote server, or receive webhooks on a server while your handler runs locally.
+
+## Dynamic SOCKS proxy
+
+Dynamic forwarding creates a local SOCKS5 proxy. Applications configured to use the proxy send their traffic through the SSH tunnel, with the SSH server acting as the exit node.
+
+```java
+// Bind a local SOCKS5 proxy on port 1080
+int socksPort = session.setDynamicPortForwarding(1080);
+System.out.println("SOCKS5 proxy available on localhost:" + socksPort);
+```
+
+Configure your HTTP client, browser, or `java.net.Proxy` to use `localhost:1080` as a SOCKS5 proxy, and all TCP connections route through the SSH server.
+
+## Canceling port forwarding
+
+Cancel a specific forwarding rule by calling the matching `delPortForwardingL` or `delPortForwardingR` overload:
+
+```java
+// Cancel local forwarding on port 5433
+session.delPortForwardingL(5433);
+
+// Cancel local forwarding bound to a specific address
+session.delPortForwardingL("127.0.0.1", 5433);
+
+// Cancel remote forwarding on port 8080
+session.delPortForwardingR(8080);
+```
+
+Listing active forwardings is available through `getPortForwardingL()` and `getPortForwardingR()`, which return `String[]` arrays in the format `"lport:rhost:rport"`.
+
+```java
+for (String rule : session.getPortForwardingL()) {
+    System.out.println("Local: " + rule);
+}
+for (String rule : session.getPortForwardingR()) {
+    System.out.println("Remote: " + rule);
+}
+```
+
+## Jump host / bastion patterns
+
+When a target host is only reachable through one or more intermediate bastion servers, chain sessions by forwarding a local port through each hop and connecting the next session to `127.0.0.1` on that port.
+
+```java
+import com.jcraft.jsch.JSch;
+import com.jcraft.jsch.Session;
+
+JSch jsch = new JSch();
+
+// Step 1 – connect to the bastion
+Session bastion = jsch.getSession("alice", "bastion.example.com", 22);
+bastion.setPassword("s3cr3t");
+bastion.setConfig("StrictHostKeyChecking", "no");
+bastion.connect();
+System.out.println("Connected to bastion");
+
+// Step 2 – forward a local port through the bastion to the target host
+int tunnelPort = bastion.setPortForwardingL(0, "target.internal", 22);
+System.out.println("Tunnel port: " + tunnelPort);
+
+// Step 3 – open the second session through the tunnel
+Session target = jsch.getSession("bob", "127.0.0.1", tunnelPort);
+target.setPassword("s3cr3t2");
+// Use the real hostname for host-key verification
+target.setHostKeyAlias("target.internal");
+target.setConfig("StrictHostKeyChecking", "no");
+target.connect();
+System.out.println("Connected to target through bastion");
+
+// Use the target session for SFTP, exec, shell, etc.
+// ...
+
+// Disconnect in reverse order
+target.disconnect();
+bastion.disconnect();
+```
+
+The same pattern scales to more hops: each session opens a forwarded port that the next session connects through. The `JumpHosts` example in the JSch source demonstrates a loop over an arbitrary number of intermediate hosts.
+
+<Tip>
+  Set `session.setHostKeyAlias(realHostname)` on the inner session so JSch checks the host key against the real hostname rather than `127.0.0.1`. This prevents confusing `StrictHostKeyChecking` failures when multiple tunnels share the loopback address.
+</Tip>
+
+<Warning>
+  Each chained session is a separate SSH connection. All sessions must stay connected for the tunnel to remain open. Disconnect the innermost sessions first, then work outward.
+</Warning>

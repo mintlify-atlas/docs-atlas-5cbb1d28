@@ -1,0 +1,277 @@
+---
+title: "Transfer files over SFTP with JSch"
+description: "Upload, download, list, and manage remote files using JSch's ChannelSftp, including progress monitoring and SftpException error handling."
+---
+
+JSch exposes the SSH File Transfer Protocol through `ChannelSftp`. You open the channel from an established session, then call methods that mirror familiar filesystem operations: `put`, `get`, `ls`, `mkdir`, `rm`, `stat`, and more.
+
+## Opening a ChannelSftp
+
+```java
+import com.jcraft.jsch.ChannelSftp;
+import com.jcraft.jsch.JSch;
+import com.jcraft.jsch.Session;
+
+JSch jsch = new JSch();
+Session session = jsch.getSession("alice", "ssh.example.com", 22);
+session.setPassword("s3cr3t");
+session.setConfig("StrictHostKeyChecking", "no");
+session.connect();
+
+ChannelSftp sftp = (ChannelSftp) session.openChannel("sftp");
+sftp.connect();
+
+// ... perform file operations ...
+
+sftp.disconnect();
+session.disconnect();
+```
+
+<Note>
+  A `ChannelSftp` is not thread-safe. Open a separate channel for each concurrent transfer.
+</Note>
+
+## Uploading files
+
+`put` copies a local file or stream to a remote path. The third argument controls what happens when the destination already exists.
+
+```java
+import com.jcraft.jsch.ChannelSftp;
+
+// Overwrite the remote file (default)
+sftp.put("/local/report.pdf", "/remote/uploads/report.pdf",
+         ChannelSftp.OVERWRITE);
+
+// Resume an interrupted upload
+sftp.put("/local/bigfile.tar.gz", "/remote/uploads/bigfile.tar.gz",
+         ChannelSftp.RESUME);
+
+// Append local content to an existing remote file
+sftp.put("/local/chunk.log", "/remote/logs/app.log",
+         ChannelSftp.APPEND);
+
+// Upload from an InputStream
+try (InputStream in = new FileInputStream("/local/data.csv")) {
+    sftp.put(in, "/remote/data/data.csv");
+}
+```
+
+## Downloading files
+
+`get` copies a remote file to a local path or stream.
+
+```java
+// Write to a local file path
+sftp.get("/remote/reports/q1.pdf", "/local/downloads/q1.pdf");
+
+// Resume a partial download
+sftp.get("/remote/reports/q1.pdf", "/local/downloads/q1.pdf",
+         null, ChannelSftp.RESUME);
+
+// Download into an OutputStream
+try (OutputStream out = new FileOutputStream("/local/data.csv")) {
+    sftp.get("/remote/data/data.csv", out);
+}
+```
+
+## Listing directories
+
+`ls` returns a `Vector` of `LsEntry` objects. Each entry exposes the filename and a full `SftpATTRS` attribute block.
+
+```java
+import com.jcraft.jsch.ChannelSftp;
+import java.util.Vector;
+
+Vector<ChannelSftp.LsEntry> entries = sftp.ls("/remote/uploads");
+for (ChannelSftp.LsEntry entry : entries) {
+    System.out.println(entry.getLongname()); // ls -l style line
+    System.out.println(entry.getFilename()); // bare filename
+    System.out.println(entry.getAttrs());    // SftpATTRS (size, mtime, …)
+}
+```
+
+For large directories you can stream entries using a selector callback to avoid building the full list in memory:
+
+```java
+sftp.ls("/remote/uploads", entry -> {
+    System.out.println(entry.getFilename());
+    return ChannelSftp.LsEntrySelector.CONTINUE; // or BREAK to stop early
+});
+```
+
+## Creating and removing directories
+
+```java
+// Create a directory
+sftp.mkdir("/remote/new-folder");
+
+// Remove an empty directory
+sftp.rmdir("/remote/old-folder");
+
+// Delete a file
+sftp.rm("/remote/uploads/stale.log");
+```
+
+## Changing directories
+
+```java
+// Change the remote working directory
+sftp.cd("/remote/uploads");
+System.out.println(sftp.pwd()); // print current remote directory
+
+// Change the local working directory (affects relative local paths)
+sftp.lcd("/local/downloads");
+System.out.println(sftp.lpwd()); // print current local directory
+```
+
+## Checking file attributes
+
+`stat` follows symbolic links; `lstat` reports on the link itself.
+
+```java
+import com.jcraft.jsch.SftpATTRS;
+
+SftpATTRS attrs = sftp.stat("/remote/uploads/report.pdf");
+System.out.println("Size:  " + attrs.getSize());
+System.out.println("MTime: " + attrs.getMTime());
+System.out.println("Perms: " + attrs.getPermissionsString()); // e.g. -rw-r--r--
+System.out.println("IsDir: " + attrs.isDir());
+
+// Check a symlink without following it
+SftpATTRS linkAttrs = sftp.lstat("/remote/uploads/latest");
+System.out.println("IsLink: " + linkAttrs.isLink());
+```
+
+## Tracking progress with SftpProgressMonitor
+
+Implement `SftpProgressMonitor` and pass it as the third argument to `put` or `get` to receive byte-count callbacks during the transfer.
+
+```java
+import com.jcraft.jsch.SftpProgressMonitor;
+
+public class TransferMonitor implements SftpProgressMonitor {
+    private long total;
+    private long transferred;
+
+    @Override
+    public void init(int op, String src, String dest, long max) {
+        this.total = max;
+        this.transferred = 0;
+        String direction = (op == SftpProgressMonitor.PUT) ? "Uploading" : "Downloading";
+        System.out.printf("%s %s -> %s (%d bytes)%n", direction, src, dest, max);
+    }
+
+    @Override
+    public boolean count(long bytes) {
+        transferred += bytes;
+        long percent = total > 0 ? transferred * 100 / total : 0;
+        System.out.printf("\r%d%%", percent);
+        return true; // return false to cancel the transfer
+    }
+
+    @Override
+    public void end() {
+        System.out.println("\nDone.");
+    }
+}
+```
+
+```java
+SftpProgressMonitor monitor = new TransferMonitor();
+sftp.put("/local/bigfile.iso", "/remote/iso/bigfile.iso", monitor,
+         ChannelSftp.OVERWRITE);
+```
+
+<Tip>
+  Return `false` from `count` to cancel an in-progress transfer. JSch will throw a `SftpException` with code `SSH_FX_EOF` on the caller's side.
+</Tip>
+
+## Handling SftpException
+
+Every `ChannelSftp` method that touches the remote filesystem throws `SftpException` on failure. The `id` field maps to an SSH FX status code.
+
+```java
+import com.jcraft.jsch.ChannelSftp;
+import com.jcraft.jsch.SftpException;
+
+try {
+    sftp.get("/remote/missing.txt", "/local/missing.txt");
+} catch (SftpException e) {
+    switch (e.id) {
+        case ChannelSftp.SSH_FX_NO_SUCH_FILE:
+            System.err.println("Remote file does not exist: " + e.getMessage());
+            break;
+        case ChannelSftp.SSH_FX_PERMISSION_DENIED:
+            System.err.println("Permission denied: " + e.getMessage());
+            break;
+        case ChannelSftp.SSH_FX_CONNECTION_LOST:
+            System.err.println("Connection lost: " + e.getMessage());
+            break;
+        default:
+            System.err.println("SFTP error " + e.id + ": " + e.getMessage());
+    }
+}
+```
+
+<Accordion title="SFTP status codes">
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `SSH_FX_OK` | 0 | Operation succeeded |
+| `SSH_FX_EOF` | 1 | End of file / directory |
+| `SSH_FX_NO_SUCH_FILE` | 2 | File or directory does not exist |
+| `SSH_FX_PERMISSION_DENIED` | 3 | Insufficient permissions |
+| `SSH_FX_FAILURE` | 4 | Generic failure |
+| `SSH_FX_BAD_MESSAGE` | 5 | Protocol message error |
+| `SSH_FX_NO_CONNECTION` | 6 | Client has no connection (local) |
+| `SSH_FX_CONNECTION_LOST` | 7 | Connection to server lost (local) |
+| `SSH_FX_OP_UNSUPPORTED` | 8 | Server does not support the operation |
+
+</Accordion>
+
+## Complete working example
+
+The following self-contained example connects, uploads a file, lists the target directory, then downloads the file back and disconnects.
+
+```java
+import com.jcraft.jsch.ChannelSftp;
+import com.jcraft.jsch.JSch;
+import com.jcraft.jsch.Session;
+import com.jcraft.jsch.SftpException;
+import java.util.Vector;
+
+public class SftpExample {
+    public static void main(String[] args) throws Exception {
+        JSch jsch = new JSch();
+        jsch.addIdentity("/home/alice/.ssh/id_ed25519");
+
+        Session session = jsch.getSession("alice", "ssh.example.com", 22);
+        session.setConfig("StrictHostKeyChecking", "no");
+        session.connect(30_000); // 30-second timeout
+
+        ChannelSftp sftp = (ChannelSftp) session.openChannel("sftp");
+        sftp.connect();
+
+        try {
+            // Upload
+            sftp.put("/tmp/hello.txt", "/home/alice/hello.txt",
+                     ChannelSftp.OVERWRITE);
+
+            // List the home directory
+            Vector<ChannelSftp.LsEntry> entries = sftp.ls("/home/alice");
+            for (ChannelSftp.LsEntry e : entries) {
+                System.out.println(e.getLongname());
+            }
+
+            // Download back
+            sftp.get("/home/alice/hello.txt", "/tmp/hello-back.txt");
+
+        } catch (SftpException e) {
+            System.err.println("SFTP error " + e.id + ": " + e.getMessage());
+        } finally {
+            sftp.disconnect();
+            session.disconnect();
+        }
+    }
+}
+```

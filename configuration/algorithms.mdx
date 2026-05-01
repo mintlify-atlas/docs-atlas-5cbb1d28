@@ -1,0 +1,290 @@
+---
+title: "Configure cryptographic algorithms in JSch"
+description: "Control which KEX, cipher, MAC, host key, and compression algorithms JSch negotiates during an SSH handshake, both globally and per session."
+---
+
+JSch negotiates a suite of cryptographic algorithms with the remote server during the initial SSH handshake. By default it uses a secure, modern set of algorithms that mirrors the preferences of OpenSSH 8.x and later. You can override any of these defaults globally (affecting every session created from any `JSch` instance) or on a per-session basis.
+
+## How configuration works
+
+Algorithm lists are stored in a static `Hashtable` inside the `JSch` class. Two methods let you change them:
+
+- **`JSch.setConfig(String key, String value)`** — sets a key globally for the current JVM process.
+- **`session.setConfig(String key, String value)`** — overrides a key only for one `Session`; falls back to the global value for keys you do not override.
+
+```java
+// Global — affects every new session
+JSch.setConfig("kex", "curve25519-sha256,ecdh-sha2-nistp256");
+
+// Per-session — only affects this one connection
+JSch jsch = new JSch();
+Session session = jsch.getSession("user", "example.com", 22);
+session.setConfig("kex", "curve25519-sha256,ecdh-sha2-nistp256");
+session.connect();
+```
+
+<Info>
+Call `JSch.setConfig()` before creating any sessions. Per-session overrides with `session.setConfig()` must be set before calling `session.connect()`.
+</Info>
+
+---
+
+## Key exchange algorithms (`kex`)
+
+Specifies the key exchange algorithms offered to the server, in preference order.
+
+**Default:**
+
+```
+mlkem768x25519-sha256,
+curve25519-sha256,
+curve25519-sha256@libssh.org,
+ecdh-sha2-nistp256,
+ecdh-sha2-nistp384,
+ecdh-sha2-nistp521,
+diffie-hellman-group-exchange-sha256,
+diffie-hellman-group16-sha512,
+diffie-hellman-group18-sha512,
+diffie-hellman-group14-sha256
+```
+
+```java
+JSch.setConfig("kex",
+    "curve25519-sha256,ecdh-sha2-nistp256,diffie-hellman-group14-sha256");
+```
+
+<Note>
+`mlkem768x25519-sha256` is a post-quantum hybrid algorithm. It requires Bouncy Castle on the classpath when running on Java 23 or earlier. On Java 24+ the JCE provider is used automatically.
+</Note>
+
+---
+
+## Server host key algorithms (`server_host_key`)
+
+Controls which host key types JSch accepts from the server, in preference order. JSch will reject connections if the server presents a key type not on this list.
+
+**Default:**
+
+```
+ssh-ed25519-cert-v01@openssh.com,
+ecdsa-sha2-nistp256-cert-v01@openssh.com,
+ecdsa-sha2-nistp384-cert-v01@openssh.com,
+ecdsa-sha2-nistp521-cert-v01@openssh.com,
+rsa-sha2-512-cert-v01@openssh.com,
+rsa-sha2-256-cert-v01@openssh.com,
+ssh-ed25519,
+ecdsa-sha2-nistp256,
+ecdsa-sha2-nistp384,
+ecdsa-sha2-nistp521,
+rsa-sha2-512,
+rsa-sha2-256
+```
+
+Note that `ssh-rsa` (SHA-1) is **not** in the default list. See [re-enabling ssh-rsa](#re-enabling-ssh-rsa) below.
+
+---
+
+## Ciphers (`cipher.c2s` and `cipher.s2c`)
+
+Two separate keys control the cipher used in each direction: `cipher.c2s` (client-to-server) and `cipher.s2c` (server-to-client). Both default to the same list.
+
+**Default (both directions):**
+
+```
+aes128-gcm@openssh.com,
+aes256-gcm@openssh.com,
+aes128-ctr,
+aes192-ctr,
+aes256-ctr
+```
+
+```java
+// Override both directions at once
+String ciphers = "aes256-gcm@openssh.com,aes256-ctr";
+JSch.setConfig("cipher.c2s", ciphers);
+JSch.setConfig("cipher.s2c", ciphers);
+```
+
+Additional ciphers supported (but not enabled by default) include `chacha20-poly1305@openssh.com` (requires Bouncy Castle), `aes128-cbc`, `aes256-cbc`, `3des-cbc`, and others mapped in the static initializer.
+
+---
+
+## Message authentication codes (`mac.c2s` and `mac.s2c`)
+
+Two keys mirror the cipher pattern: `mac.c2s` and `mac.s2c`.
+
+**Default (both directions):**
+
+```
+hmac-sha2-256-etm@openssh.com,
+hmac-sha2-512-etm@openssh.com,
+hmac-sha1-etm@openssh.com,
+hmac-sha2-256,
+hmac-sha2-512,
+hmac-sha1
+```
+
+The `-etm@openssh.com` variants use Encrypt-then-MAC mode and are preferred over plain HMAC.
+
+```java
+String macs = "hmac-sha2-256-etm@openssh.com,hmac-sha2-256";
+JSch.setConfig("mac.c2s", macs);
+JSch.setConfig("mac.s2c", macs);
+```
+
+---
+
+## Compression (`compression.c2s` and `compression.s2c`)
+
+**Default:** `none` (compression disabled in both directions).
+
+To enable zlib compression, set the value to `zlib@openssh.com,zlib,none` (delayed compression, which only activates after authentication) or `zlib,none`.
+
+```java
+JSch.setConfig("compression.c2s", "zlib@openssh.com,zlib,none");
+JSch.setConfig("compression.s2c", "zlib@openssh.com,zlib,none");
+```
+
+The compression level (1–9) is controlled separately:
+
+```java
+JSch.setConfig("compression_level", "6"); // default: 6
+```
+
+---
+
+## Preferred authentications (`PreferredAuthentications`)
+
+Controls the order in which JSch tries authentication methods.
+
+**Default:** `gssapi-with-mic,publickey,keyboard-interactive,password`
+
+```java
+// Prefer public key, skip GSSAPI
+JSch.setConfig("PreferredAuthentications", "publickey,keyboard-interactive,password");
+```
+
+---
+
+## Public key algorithms for client auth (`PubkeyAcceptedAlgorithms`)
+
+Specifies which signature algorithms JSch uses when offering your identity to the server. Previously named `PubkeyAcceptedKeyTypes` — JSch accepts both names for backwards compatibility.
+
+**Default:**
+
+```
+ssh-ed25519-cert-v01@openssh.com,
+ecdsa-sha2-nistp256-cert-v01@openssh.com,
+ecdsa-sha2-nistp384-cert-v01@openssh.com,
+ecdsa-sha2-nistp521-cert-v01@openssh.com,
+rsa-sha2-512-cert-v01@openssh.com,
+rsa-sha2-256-cert-v01@openssh.com,
+ssh-ed25519,
+ecdsa-sha2-nistp256,
+ecdsa-sha2-nistp384,
+ecdsa-sha2-nistp521,
+rsa-sha2-512,
+rsa-sha2-256
+```
+
+---
+
+## Diffie-Hellman group exchange parameters
+
+When `diffie-hellman-group-exchange-sha256` is selected as the KEX algorithm, JSch sends a request for a group of a specific size. Three keys control those bounds.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `dhgex_min` | `2048` | Minimum acceptable group size in bits |
+| `dhgex_max` | `8192` | Maximum acceptable group size in bits |
+| `dhgex_preferred` | `3072` | Preferred group size in bits |
+
+```java
+JSch.setConfig("dhgex_min", "2048");
+JSch.setConfig("dhgex_preferred", "4096");
+JSch.setConfig("dhgex_max", "8192");
+```
+
+---
+
+## Adding vs. replacing algorithms
+
+You have two choices when modifying an algorithm list:
+
+<Tabs>
+  <Tab title="Replace (strict list)">
+    Pass a complete comma-separated string to `setConfig`. Only the algorithms you list will be offered.
+
+    ```java
+    // Replace: only these two KEX algorithms will be offered
+    JSch.setConfig("kex", "curve25519-sha256,ecdh-sha2-nistp256");
+    ```
+  </Tab>
+  <Tab title="Append (add to existing)">
+    Read the current value, then append your additions. Useful when you want to keep all defaults and add a legacy algorithm at the end.
+
+    ```java
+    // Append: keep defaults, add ssh-rsa at the end
+    JSch.setConfig("server_host_key",
+        JSch.getConfig("server_host_key") + ",ssh-rsa");
+    ```
+  </Tab>
+  <Tab title="Prepend (highest priority)">
+    Prepend your algorithm to make it the most preferred.
+
+    ```java
+    // Prepend: prefer this cipher above all others
+    JSch.setConfig("cipher.c2s",
+        "aes256-gcm@openssh.com," + JSch.getConfig("cipher.c2s"));
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## Re-enabling ssh-rsa
+
+`ssh-rsa` (RSA with SHA-1) is excluded from the defaults because SHA-1 is no longer considered secure and OpenSSH disabled it in release 8.8. If you must connect to a legacy server that only supports RSA/SHA-1, append it to both `server_host_key` and `PubkeyAcceptedAlgorithms`.
+
+<Warning>
+Only re-enable `ssh-rsa` when your server genuinely does not support `rsa-sha2-256` or `rsa-sha2-512`. Using SHA-1 signatures weakens the security of the connection.
+</Warning>
+
+<Tabs>
+  <Tab title="Global (JSch.setConfig)">
+    ```java
+    JSch.setConfig("server_host_key",
+        JSch.getConfig("server_host_key") + ",ssh-rsa");
+    JSch.setConfig("PubkeyAcceptedAlgorithms",
+        JSch.getConfig("PubkeyAcceptedAlgorithms") + ",ssh-rsa");
+    ```
+  </Tab>
+  <Tab title="Per-session (session.setConfig)">
+    ```java
+    session.setConfig("server_host_key",
+        session.getConfig("server_host_key") + ",ssh-rsa");
+    session.setConfig("PubkeyAcceptedAlgorithms",
+        session.getConfig("PubkeyAcceptedAlgorithms") + ",ssh-rsa");
+    ```
+  </Tab>
+  <Tab title="JVM system property">
+    ```bash
+    java -Djsch.server_host_key="ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256,ssh-rsa" \
+         -Djsch.client_pubkey="ssh-ed25519,rsa-sha2-512,rsa-sha2-256,ssh-rsa" \
+         -jar myapp.jar
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## Algorithm availability by Java version
+
+Some algorithms require either a recent JDK or [Bouncy Castle](https://www.bouncycastle.org/java.html) (`bcprov-jdk18on`) on the classpath.
+
+| Algorithm | JCE (built-in) | Bouncy Castle fallback |
+|-----------|---------------|------------------------|
+| `ssh-ed25519`, `ssh-ed448` | Java 15+ | Java 8–14 |
+| `curve25519-sha256`, `curve448-sha512` | Java 11+ | Java 8–10 |
+| `chacha20-poly1305@openssh.com` | Not available | Required |
+| `mlkem768x25519-sha256` (post-quantum) | Java 24+ | Java 8–23 |

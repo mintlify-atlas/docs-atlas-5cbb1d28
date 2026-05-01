@@ -1,0 +1,547 @@
+---
+title: "ChannelSftp reference — SFTP operations"
+description: "Complete API reference for ChannelSftp: upload, download, directory listing, file attributes, symlinks, and filesystem statistics over SFTP."
+---
+
+`ChannelSftp` is the primary channel type for transferring files and managing remote filesystems over SSH. Open it by casting the result of `session.openChannel("sftp")`, call `connect()`, then use any of the methods below. Every method throws `SftpException` on failure; the `id` field of that exception carries one of the `SSH_FX_*` status codes defined on the class.
+
+```java
+JSch jsch = new JSch();
+jsch.addIdentity("/home/user/.ssh/id_rsa");
+Session session = jsch.getSession("alice", "example.com", 22);
+session.setConfig("StrictHostKeyChecking", "no");
+session.connect();
+
+ChannelSftp sftp = (ChannelSftp) session.openChannel("sftp");
+sftp.connect();
+
+try {
+    sftp.put("/tmp/report.pdf", "/uploads/report.pdf");
+} finally {
+    sftp.disconnect();
+    session.disconnect();
+}
+```
+
+---
+
+## Transfer modes
+
+Three integer constants control how `put` and `get` handle existing files.
+
+| Constant | Value | Behaviour |
+|---|---|---|
+| `ChannelSftp.OVERWRITE` | `0` | Truncate and replace the destination (default). |
+| `ChannelSftp.RESUME` | `1` | Skip bytes already transferred; continue from the current remote size. |
+| `ChannelSftp.APPEND` | `2` | Write new bytes at the end of the destination file. |
+
+---
+
+## Uploading files — `put`
+
+### File path → remote path
+
+```java
+// Simplest form — overwrites the destination
+sftp.put("/local/data.csv", "/remote/data.csv");
+
+// Choose a transfer mode
+sftp.put("/local/data.csv", "/remote/data.csv", ChannelSftp.RESUME);
+
+// With a progress monitor
+sftp.put("/local/data.csv", "/remote/data.csv", monitor, ChannelSftp.OVERWRITE);
+```
+
+<ParamField path="src" type="String" required>
+  Absolute or relative local file path. Glob patterns are supported.
+</ParamField>
+<ParamField path="dst" type="String" required>
+  Remote destination path. May be a file path or an existing remote directory, in which case the source filename is appended automatically.
+</ParamField>
+<ParamField path="monitor" type="SftpProgressMonitor">
+  Optional callback interface for progress reporting. Pass `null` to skip.
+</ParamField>
+<ParamField path="mode" type="int">
+  One of `OVERWRITE`, `RESUME`, or `APPEND`. Defaults to `OVERWRITE`.
+</ParamField>
+
+### InputStream → remote path
+
+Use this overload to upload data generated at runtime without writing a temporary file first.
+
+```java
+byte[] content = "hello, world\n".getBytes(StandardCharsets.UTF_8);
+sftp.put(new ByteArrayInputStream(content), "/remote/hello.txt");
+
+// With explicit mode
+sftp.put(inputStream, "/remote/log.txt", ChannelSftp.APPEND);
+```
+
+<ParamField path="src" type="InputStream" required>
+  Data source. The stream is read until EOF; it is **not** closed by the library.
+</ParamField>
+
+### OutputStream (streaming write)
+
+Returns an `OutputStream` connected to the remote file. Write into it and close when done.
+
+```java
+try (OutputStream out = sftp.put("/remote/output.bin")) {
+    out.write(data);
+}
+
+// With mode and byte offset
+try (OutputStream out = sftp.put("/remote/output.bin", monitor, ChannelSftp.APPEND, 0L)) {
+    out.write(moreData);
+}
+```
+
+<ParamField path="dst" type="String" required>
+  Remote destination path.
+</ParamField>
+<ParamField path="offset" type="long">
+  Byte position at which to start writing. Meaningful when `mode` is `RESUME` or `APPEND`.
+</ParamField>
+
+---
+
+## Downloading files — `get`
+
+### Remote path → local path
+
+```java
+sftp.get("/remote/report.pdf", "/tmp/report.pdf");
+
+// Resume a partial download
+sftp.get("/remote/report.pdf", "/tmp/report.pdf", monitor, ChannelSftp.RESUME);
+```
+
+<ParamField path="src" type="String" required>
+  Remote source path. Glob patterns are supported.
+</ParamField>
+<ParamField path="dst" type="String" required>
+  Local destination path or directory.
+</ParamField>
+<ParamField path="monitor" type="SftpProgressMonitor">
+  Optional progress callback.
+</ParamField>
+<ParamField path="mode" type="int">
+  `OVERWRITE`, `RESUME`, or `APPEND`.
+</ParamField>
+
+### Remote path → OutputStream
+
+```java
+try (FileOutputStream fos = new FileOutputStream("/tmp/download.tar.gz")) {
+    sftp.get("/remote/archive.tar.gz", fos);
+}
+```
+
+### Remote path → InputStream
+
+Returns a lazy `InputStream` that reads from the remote file on demand.
+
+```java
+try (InputStream in = sftp.get("/remote/config.yaml")) {
+    String text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+}
+
+// Start reading from a known offset
+InputStream in = sftp.get("/remote/log.txt", monitor, 1024L);
+```
+
+<ParamField path="skip" type="long">
+  Number of bytes to skip before returning the first byte. Useful for resuming reads.
+</ParamField>
+
+---
+
+## Directory navigation
+
+### `cd(String path)`
+
+Change the remote working directory. Verifies that the target exists and is a directory before updating the internal state.
+
+```java
+sftp.cd("/var/www/html");
+System.out.println(sftp.pwd()); // /var/www/html
+```
+
+### `lcd(String path)`
+
+Change the local working directory used to resolve relative paths in `get` and `put`.
+
+```java
+sftp.lcd("/tmp/downloads");
+System.out.println(sftp.lpwd()); // /tmp/downloads
+```
+
+### `pwd()` / `lpwd()`
+
+Return the current remote and local working directories respectively.
+
+```java
+String remote = sftp.pwd();   // e.g. /home/alice
+String local  = sftp.lpwd();  // e.g. /tmp
+```
+
+### `getHome()`
+
+Returns the absolute path of the user's home directory on the server (resolved via `SSH_FXP_REALPATH` on the empty string).
+
+```java
+String home = sftp.getHome(); // e.g. /home/alice
+```
+
+---
+
+## Directory management
+
+### `ls(String path)`
+
+Lists the contents of a remote directory. Returns `Vector<ChannelSftp.LsEntry>`.
+
+```java
+Vector<ChannelSftp.LsEntry> entries = sftp.ls("/remote/uploads");
+for (ChannelSftp.LsEntry entry : entries) {
+    System.out.printf("%-10s %6d  %s%n",
+        entry.getAttrs().getPermissionsString(),
+        entry.getAttrs().getSize(),
+        entry.getFilename());
+}
+```
+
+Each `LsEntry` exposes:
+- `getFilename()` — bare file name
+- `getLongname()` — `ls -l`-style line
+- `getAttrs()` — `SftpATTRS` object with size, permissions, uid/gid, and timestamps
+
+An alternative overload `ls(String path, LsEntrySelector selector)` invokes the selector on each entry; return `LsEntrySelector.BREAK` to stop early.
+
+### `mkdir(String path)`
+
+Create a single directory on the remote host. Does not create intermediate directories.
+
+```java
+sftp.mkdir("/remote/new-folder");
+```
+
+### `rmdir(String path)`
+
+Remove an empty remote directory.
+
+```java
+sftp.rmdir("/remote/old-folder");
+```
+
+---
+
+## File management
+
+### `rm(String path)`
+
+Delete a remote file. Glob patterns are supported.
+
+```java
+sftp.rm("/remote/temp.log");
+sftp.rm("/remote/cache/*.tmp"); // glob
+```
+
+### `rename(String oldpath, String newpath)`
+
+Rename or move a remote file or directory. Uses POSIX rename semantics when the server advertises the `posix-rename@openssh.com` extension.
+
+```java
+sftp.rename("/remote/draft.txt", "/remote/final.txt");
+```
+
+### `symlink(String oldpath, String newpath)`
+
+Create a symbolic link. Requires SFTP protocol version 3 or later.
+
+```java
+sftp.symlink("/remote/data/current", "/remote/data/link");
+```
+
+### `readlink(String path)`
+
+Return the target of a symbolic link as a `String`.
+
+```java
+String target = sftp.readlink("/remote/data/link");
+```
+
+### `realpath(String path)`
+
+Canonicalise a path by resolving `.`, `..`, and symbolic links on the server.
+
+```java
+String abs = sftp.realpath("../sibling");
+```
+
+---
+
+## File attributes
+
+### `stat(String path)` / `lstat(String path)`
+
+Return `SftpATTRS` for the named path. `stat` follows symbolic links; `lstat` returns attributes of the link itself.
+
+```java
+SftpATTRS attrs = sftp.stat("/remote/data.bin");
+System.out.println(attrs.getSize());            // bytes
+System.out.println(attrs.getPermissionsString()); // e.g. -rw-r--r--
+System.out.println(attrs.getMtimeString());     // human-readable mtime
+```
+
+### `setStat(String path, SftpATTRS attr)`
+
+Apply an `SftpATTRS` object to change metadata on the remote file.
+
+```java
+SftpATTRS attrs = sftp.stat("/remote/script.sh");
+attrs.setPERMISSIONS(0755);
+sftp.setStat("/remote/script.sh", attrs);
+```
+
+### `chmod(int permissions, String path)`
+
+Set the Unix permission bits on a remote file using an octal integer.
+
+```java
+sftp.chmod(0644, "/remote/data.txt");
+sftp.chmod(0755, "/remote/bin/run.sh");
+```
+
+### `chown(int uid, String path)` / `chgrp(int gid, String path)`
+
+Change the numeric owner or group of a remote file.
+
+```java
+sftp.chown(1001, "/remote/file.txt");
+sftp.chgrp(100,  "/remote/file.txt");
+```
+
+---
+
+## SftpATTRS
+
+`SftpATTRS` holds the file metadata returned by `stat`, `lstat`, and `ls`. You can also construct one, set fields, and pass it to `setStat`.
+
+| Method | Return type | Description |
+|---|---|---|
+| `getSize()` | `long` | File size in bytes. |
+| `getUId()` | `int` | Numeric user ID. |
+| `getGId()` | `int` | Numeric group ID. |
+| `getPermissions()` | `int` | Raw permission bits. |
+| `getPermissionsString()` | `String` | `ls -l` style string, e.g. `-rw-r--r--`. |
+| `getATime()` | `int` | Last access time as a Unix timestamp. |
+| `getMTime()` | `int` | Last modification time as a Unix timestamp. |
+| `getAtimeString()` | `String` | Formatted access time. |
+| `getMtimeString()` | `String` | Formatted modification time. |
+| `isReg()` | `boolean` | `true` if a regular file. |
+| `isDir()` | `boolean` | `true` if a directory. |
+| `isLink()` | `boolean` | `true` if a symbolic link. |
+| `getFlags()` | `int` | Bitmask of which fields are present. |
+
+Setter methods for building an `SftpATTRS` to pass to `setStat`:
+
+| Method | Description |
+|---|---|
+| `setSIZE(long size)` | Set the file size. |
+| `setUIDGID(int uid, int gid)` | Set owner and group IDs. |
+| `setPERMISSIONS(int permissions)` | Set permission bits. |
+| `setACMODTIME(int atime, int mtime)` | Set access and modification times. |
+
+---
+
+## Filesystem statistics — `statVFS(String path)`
+
+Returns a `SftpStatVFS` object describing the filesystem that contains the given path. Requires the server to advertise the `statvfs@openssh.com` extension (OpenSSH servers support this by default).
+
+```java
+SftpStatVFS vfs = sftp.statVFS("/remote");
+System.out.printf("Size:  %d KB%n", vfs.getSize());
+System.out.printf("Used:  %d KB%n", vfs.getUsed());
+System.out.printf("Avail: %d KB%n", vfs.getAvailForNonRoot());
+System.out.printf("%%Used: %d%%%n", vfs.getCapacity());
+```
+
+| Method | Description |
+|---|---|
+| `getBlockSize()` | Filesystem block size in bytes. |
+| `getFragmentSize()` | Fragment size (used for space calculations). |
+| `getBlocks()` | Total data blocks. |
+| `getFreeBlocks()` | Free blocks. |
+| `getAvailBlocks()` | Blocks available to non-root users. |
+| `getINodes()` | Total inodes. |
+| `getFreeINodes()` | Free inodes. |
+| `getAvailINodes()` | Inodes available to non-root users. |
+| `getSize()` | Total filesystem size in KB. |
+| `getUsed()` | Used space in KB. |
+| `getAvailForNonRoot()` | Space available to non-root users in KB. |
+| `getAvail()` | Total free space in KB. |
+| `getCapacity()` | Percentage of space used (0–100). |
+
+---
+
+## Encoding
+
+By default filenames are encoded and decoded as UTF-8. Call `setFilenameEncoding` before any file operation if your server uses a different encoding.
+
+```java
+sftp.setFilenameEncoding(StandardCharsets.ISO_8859_1);
+// preferred — accepts java.nio.charset.Charset directly
+
+sftp.setFilenameEncoding("Shift_JIS");
+// accepts a charset name string (deprecated overload)
+```
+
+---
+
+## SftpProgressMonitor
+
+Implement this interface to receive progress callbacks during `put` and `get` operations.
+
+```java
+public interface SftpProgressMonitor {
+    int PUT = 0;
+    int GET = 1;
+    long UNKNOWN_SIZE = -1L;
+
+    void init(int op, String src, String dest, long max);
+    boolean count(long count);   // return false to cancel
+    void end();
+}
+```
+
+| Method | When called |
+|---|---|
+| `init` | Once at the start. `op` is `PUT` or `GET`; `max` is the total byte count (`UNKNOWN_SIZE` if unknown). |
+| `count` | After each chunk is transferred. Return `false` to abort. |
+| `end` | When the transfer completes or is cancelled. |
+
+```java
+SftpProgressMonitor monitor = new SftpProgressMonitor() {
+    @Override
+    public void init(int op, String src, String dest, long max) {
+        System.out.printf("%s %s -> %s (%d bytes)%n",
+            op == SftpProgressMonitor.PUT ? "PUT" : "GET", src, dest, max);
+    }
+
+    @Override
+    public boolean count(long count) {
+        System.out.print(".");
+        return true; // return false to cancel
+    }
+
+    @Override
+    public void end() {
+        System.out.println(" done.");
+    }
+};
+
+sftp.put("/local/big-file.tar.gz", "/remote/big-file.tar.gz", monitor, ChannelSftp.OVERWRITE);
+```
+
+---
+
+## SftpException error codes
+
+`SftpException` extends `Exception` and adds a public `id` field holding one of the following constants defined on `ChannelSftp`:
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `SSH_FX_OK` | 0 | Success. |
+| `SSH_FX_EOF` | 1 | End of file. |
+| `SSH_FX_NO_SUCH_FILE` | 2 | File does not exist. |
+| `SSH_FX_PERMISSION_DENIED` | 3 | Insufficient permissions. |
+| `SSH_FX_FAILURE` | 4 | Generic failure. |
+| `SSH_FX_BAD_MESSAGE` | 5 | Malformed packet. |
+| `SSH_FX_NO_CONNECTION` | 6 | No connection (client-side). |
+| `SSH_FX_CONNECTION_LOST` | 7 | Connection lost (client-side). |
+| `SSH_FX_OP_UNSUPPORTED` | 8 | Operation not supported by the server. |
+
+```java
+try {
+    sftp.rm("/remote/missing.txt");
+} catch (SftpException e) {
+    if (e.id == ChannelSftp.SSH_FX_NO_SUCH_FILE) {
+        System.out.println("File not found — ignoring.");
+    } else {
+        throw e;
+    }
+}
+```
+
+---
+
+## Complete example
+
+```java
+import com.jcraft.jsch.*;
+import java.util.Vector;
+
+public class SftpExample {
+    public static void main(String[] args) throws Exception {
+        JSch jsch = new JSch();
+        jsch.addIdentity("/home/alice/.ssh/id_rsa");
+
+        Session session = jsch.getSession("alice", "example.com", 22);
+        session.setConfig("StrictHostKeyChecking", "no");
+        session.connect(10_000);
+
+        ChannelSftp sftp = (ChannelSftp) session.openChannel("sftp");
+        sftp.connect();
+
+        try {
+            // Upload with progress
+            SftpProgressMonitor monitor = new SftpProgressMonitor() {
+                public void init(int op, String src, String dest, long max) {
+                    System.out.println("Uploading " + src);
+                }
+                public boolean count(long count) { return true; }
+                public void end() { System.out.println("Done."); }
+            };
+            sftp.put("/local/data.tar.gz", "/uploads/", monitor, ChannelSftp.OVERWRITE);
+
+            // Create a directory and list its contents
+            sftp.mkdir("/uploads/archive");
+            Vector<ChannelSftp.LsEntry> entries = sftp.ls("/uploads");
+            for (ChannelSftp.LsEntry e : entries) {
+                System.out.println(e.getLongname());
+            }
+
+            // Inspect a file
+            SftpATTRS attrs = sftp.stat("/uploads/data.tar.gz");
+            System.out.printf("Size: %d bytes, mtime: %s%n",
+                attrs.getSize(), attrs.getMtimeString());
+
+            // Change permissions
+            sftp.chmod(0644, "/uploads/data.tar.gz");
+
+            // Filesystem stats
+            SftpStatVFS vfs = sftp.statVFS("/uploads");
+            System.out.printf("Disk: %d KB used of %d KB%n",
+                vfs.getUsed(), vfs.getSize());
+
+        } catch (SftpException e) {
+            System.err.println("SFTP error " + e.id + ": " + e.getMessage());
+        } finally {
+            sftp.disconnect();
+            session.disconnect();
+        }
+    }
+}
+```
+
+---
+
+## Bulk request tuning
+
+For large transfers, increasing the number of in-flight requests can improve throughput at the cost of higher memory use. The default is 16.
+
+```java
+sftp.setBulkRequests(32);
+int current = sftp.getBulkRequests(); // 32
+```

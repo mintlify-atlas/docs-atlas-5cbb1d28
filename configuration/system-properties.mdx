@@ -1,0 +1,304 @@
+---
+title: "JSch system properties reference"
+description: "Override JSch's default algorithm lists and tuning parameters at JVM startup using -D system property flags, without changing any application source code."
+---
+
+JSch reads a set of JVM system properties once when the `JSch` class is first loaded. Each property maps directly to a `JSch.setConfig()` key, so you can tune algorithm lists, DHGEX parameters, and runtime behaviour from the command line or your application server's startup script — without modifying your code.
+
+Because the properties are read during **class initialisation**, you must set them before any `JSch` class is referenced. The safest place is the JVM command line:
+
+```bash
+java -Djsch.kex="curve25519-sha256,ecdh-sha2-nistp256" \
+     -Djsch.cipher="aes256-gcm@openssh.com,aes256-ctr" \
+     -jar myapp.jar
+```
+
+If your framework supports setting system properties programmatically at startup (before any SSH code runs), `System.setProperty()` also works:
+
+```java
+// Must happen before the first reference to any JSch class
+System.setProperty("jsch.kex", "curve25519-sha256,ecdh-sha2-nistp256");
+```
+
+<Warning>
+System properties are evaluated only once — when the JVM loads the `JSch` class. Calling `System.setProperty()` after `JSch` has been referenced in any thread has no effect on these defaults.
+</Warning>
+
+---
+
+## Property reference
+
+<AccordionGroup>
+  <Accordion title="jsch.kex — key exchange algorithms">
+    **Equivalent config key:** `kex`
+
+    Comma-separated list of key exchange algorithms offered to the server, in preference order.
+
+    **Default:**
+    ```
+    mlkem768x25519-sha256,curve25519-sha256,curve25519-sha256@libssh.org,
+    ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,
+    diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,
+    diffie-hellman-group18-sha512,diffie-hellman-group14-sha256
+    ```
+
+    ```bash
+    -Djsch.kex="curve25519-sha256,ecdh-sha2-nistp256,diffie-hellman-group14-sha256"
+    ```
+  </Accordion>
+
+  <Accordion title="jsch.server_host_key — accepted server host key types">
+    **Equivalent config key:** `server_host_key`
+
+    Comma-separated list of host key algorithms JSch will accept from the server.
+
+    **Default:**
+    ```
+    ssh-ed25519-cert-v01@openssh.com,ecdsa-sha2-nistp256-cert-v01@openssh.com,
+    ecdsa-sha2-nistp384-cert-v01@openssh.com,ecdsa-sha2-nistp521-cert-v01@openssh.com,
+    rsa-sha2-512-cert-v01@openssh.com,rsa-sha2-256-cert-v01@openssh.com,
+    ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,
+    rsa-sha2-512,rsa-sha2-256
+    ```
+
+    To re-enable the legacy `ssh-rsa` (SHA-1) algorithm, append it to the default list:
+
+    ```bash
+    -Djsch.server_host_key="ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256,ssh-rsa"
+    ```
+  </Accordion>
+
+  <Accordion title="jsch.prefer_known_host_key_types — prioritise known host key types">
+    **Equivalent config key:** `prefer_known_host_key_types`
+
+    When `yes` (the default), JSch reorders the `server_host_key` list so that algorithms already present in `known_hosts` are tried first. Set to `no` to disable this reordering.
+
+    **Default:** `yes`
+
+    ```bash
+    -Djsch.prefer_known_host_key_types=no
+    ```
+  </Accordion>
+
+  <Accordion title="jsch.enable_server_sig_algs — honour server-sig-algs extension">
+    **Equivalent config key:** `enable_server_sig_algs`
+
+    When `yes`, JSch sends and processes the `server-sig-algs` extension during the handshake, allowing the server to advertise which signature algorithms it supports. Disable only for compatibility with very old servers.
+
+    **Default:** `yes`
+
+    ```bash
+    -Djsch.enable_server_sig_algs=no
+    ```
+  </Accordion>
+
+  <Accordion title="jsch.cipher — symmetric ciphers">
+    **Equivalent config keys:** `cipher.c2s` and `cipher.s2c` (sets both)
+
+    Comma-separated list of symmetric encryption algorithms, in preference order. This property sets both directions simultaneously; use `JSch.setConfig()` directly to set them independently.
+
+    **Default:** `aes128-gcm@openssh.com,aes256-gcm@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr`
+
+    ```bash
+    -Djsch.cipher="aes256-gcm@openssh.com,aes256-ctr,aes128-ctr"
+    ```
+  </Accordion>
+
+  <Accordion title="jsch.mac — message authentication codes">
+    **Equivalent config keys:** `mac.c2s` and `mac.s2c` (sets both)
+
+    Comma-separated list of HMAC algorithms, in preference order. Sets both directions simultaneously.
+
+    **Default:** `hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,hmac-sha1-etm@openssh.com,hmac-sha2-256,hmac-sha2-512,hmac-sha1`
+
+    ```bash
+    -Djsch.mac="hmac-sha2-256-etm@openssh.com,hmac-sha2-256"
+    ```
+  </Accordion>
+
+  <Accordion title="jsch.compression — compression algorithm">
+    **Equivalent config keys:** `compression.c2s` and `compression.s2c` (sets both)
+
+    Sets the compression algorithm for both directions. Use `none` to disable, or `zlib@openssh.com,zlib,none` to enable zlib compression.
+
+    **Default:** `none`
+
+    ```bash
+    -Djsch.compression="zlib@openssh.com,zlib,none"
+    ```
+  </Accordion>
+
+  <Accordion title="jsch.lang — language tag">
+    **Equivalent config keys:** `lang.c2s` and `lang.s2c` (sets both)
+
+    IETF language tag sent to the server. Rarely needed; most servers ignore it.
+
+    **Default:** *(empty string)*
+
+    ```bash
+    -Djsch.lang="en-US"
+    ```
+  </Accordion>
+
+  <Accordion title="jsch.dhgex_min, jsch.dhgex_max, jsch.dhgex_preferred — DHGEX group size">
+    **Equivalent config keys:** `dhgex_min`, `dhgex_max`, `dhgex_preferred`
+
+    When `diffie-hellman-group-exchange-sha256` is the negotiated KEX algorithm, JSch requests a prime group of a specific size (in bits). These three properties bound that request.
+
+    | Property | Default | Description |
+    |----------|---------|-------------|
+    | `jsch.dhgex_min` | `2048` | Minimum acceptable group size |
+    | `jsch.dhgex_max` | `8192` | Maximum acceptable group size |
+    | `jsch.dhgex_preferred` | `3072` | Preferred group size |
+
+    ```bash
+    -Djsch.dhgex_min=2048 -Djsch.dhgex_preferred=4096 -Djsch.dhgex_max=8192
+    ```
+  </Accordion>
+
+  <Accordion title="jsch.compression_level — zlib compression level">
+    **Equivalent config key:** `compression_level`
+
+    Integer from 1 (fastest, least compression) to 9 (slowest, most compression). Only used when compression is enabled.
+
+    **Default:** `6`
+
+    ```bash
+    -Djsch.compression_level=3
+    ```
+  </Accordion>
+
+  <Accordion title="jsch.preferred_authentications — authentication method order">
+    **Equivalent config key:** `PreferredAuthentications`
+
+    Comma-separated list of authentication methods JSch tries, in order.
+
+    **Default:** `gssapi-with-mic,publickey,keyboard-interactive,password`
+
+    ```bash
+    -Djsch.preferred_authentications="publickey,keyboard-interactive,password"
+    ```
+  </Accordion>
+
+  <Accordion title="jsch.client_pubkey — public key signature algorithms for client auth">
+    **Equivalent config key:** `PubkeyAcceptedAlgorithms`
+
+    Comma-separated list of signature algorithms JSch uses when offering a public key to the server during client authentication.
+
+    **Default:**
+    ```
+    ssh-ed25519-cert-v01@openssh.com,ecdsa-sha2-nistp256-cert-v01@openssh.com,
+    ecdsa-sha2-nistp384-cert-v01@openssh.com,ecdsa-sha2-nistp521-cert-v01@openssh.com,
+    rsa-sha2-512-cert-v01@openssh.com,rsa-sha2-256-cert-v01@openssh.com,
+    ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,
+    rsa-sha2-512,rsa-sha2-256
+    ```
+
+    ```bash
+    -Djsch.client_pubkey="ssh-ed25519,rsa-sha2-512,rsa-sha2-256,ssh-rsa"
+    ```
+  </Accordion>
+
+  <Accordion title="jsch.check_ciphers — runtime cipher availability check">
+    **Equivalent config key:** `CheckCiphers`
+
+    Comma-separated list of ciphers to probe at startup. Any cipher on this list that is not available in the current JCE/Bouncy Castle environment is silently removed from the negotiation lists before any connection is made.
+
+    **Default:** `chacha20-poly1305@openssh.com`
+
+    ```bash
+    -Djsch.check_ciphers="chacha20-poly1305@openssh.com,aes256-cbc"
+    ```
+  </Accordion>
+
+  <Accordion title="jsch.check_macs — runtime MAC availability check">
+    **Equivalent config key:** `CheckMacs`
+
+    Same probe mechanism as `CheckCiphers`, applied to MAC algorithms.
+
+    **Default:** *(empty — no MACs are probed)*
+
+    ```bash
+    -Djsch.check_macs="hmac-ripemd160"
+    ```
+  </Accordion>
+
+  <Accordion title="jsch.check_kexes — runtime KEX availability check">
+    **Equivalent config key:** `CheckKexes`
+
+    Comma-separated list of KEX algorithms to probe at startup. Algorithms unavailable in the current environment are removed before any connection is made.
+
+    **Default:** `mlkem768x25519-sha256,mlkem768nistp256-sha256,mlkem1024nistp384-sha384,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,curve448-sha512`
+
+    ```bash
+    -Djsch.check_kexes="curve25519-sha256,mlkem768x25519-sha256"
+    ```
+  </Accordion>
+
+  <Accordion title="jsch.check_signatures — runtime signature availability check">
+    **Equivalent config key:** `CheckSignatures`
+
+    Comma-separated list of signature algorithms to probe at startup.
+
+    **Default:** `ssh-ed25519,ssh-ed448`
+
+    ```bash
+    -Djsch.check_signatures="ssh-ed25519,ssh-ed448"
+    ```
+  </Accordion>
+
+  <Accordion title="jsch.fingerprint_hash — host key fingerprint hash algorithm">
+    **Equivalent config key:** `FingerprintHash`
+
+    Hash algorithm used to display host key fingerprints in log messages and `UserInfo` prompts. Accepted values are `sha256` and `md5`.
+
+    **Default:** `sha256`
+
+    ```bash
+    -Djsch.fingerprint_hash=md5
+    ```
+  </Accordion>
+
+  <Accordion title="jsch.max_auth_tries — maximum authentication attempts">
+    **Equivalent config key:** `MaxAuthTries`
+
+    Maximum number of authentication attempts per connection before JSch gives up.
+
+    **Default:** `6`
+
+    ```bash
+    -Djsch.max_auth_tries=3
+    ```
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Quick reference table
+
+| System property | Config key | Default |
+|-----------------|-----------|---------|
+| `jsch.kex` | `kex` | `mlkem768x25519-sha256,curve25519-sha256,...` |
+| `jsch.server_host_key` | `server_host_key` | `ssh-ed25519,ecdsa-sha2-nistp256,...` |
+| `jsch.prefer_known_host_key_types` | `prefer_known_host_key_types` | `yes` |
+| `jsch.enable_server_sig_algs` | `enable_server_sig_algs` | `yes` |
+| `jsch.cipher` | `cipher.c2s` + `cipher.s2c` | `aes128-gcm@openssh.com,...` |
+| `jsch.mac` | `mac.c2s` + `mac.s2c` | `hmac-sha2-256-etm@openssh.com,...` |
+| `jsch.compression` | `compression.c2s` + `compression.s2c` | `none` |
+| `jsch.lang` | `lang.c2s` + `lang.s2c` | *(empty)* |
+| `jsch.dhgex_min` | `dhgex_min` | `2048` |
+| `jsch.dhgex_max` | `dhgex_max` | `8192` |
+| `jsch.dhgex_preferred` | `dhgex_preferred` | `3072` |
+| `jsch.compression_level` | `compression_level` | `6` |
+| `jsch.preferred_authentications` | `PreferredAuthentications` | `gssapi-with-mic,publickey,...` |
+| `jsch.client_pubkey` | `PubkeyAcceptedAlgorithms` | `ssh-ed25519,...,rsa-sha2-256` |
+| `jsch.check_ciphers` | `CheckCiphers` | `chacha20-poly1305@openssh.com` |
+| `jsch.check_macs` | `CheckMacs` | *(empty)* |
+| `jsch.check_kexes` | `CheckKexes` | `mlkem768x25519-sha256,curve25519-sha256,...` |
+| `jsch.check_signatures` | `CheckSignatures` | `ssh-ed25519,ssh-ed448` |
+| `jsch.fingerprint_hash` | `FingerprintHash` | `sha256` |
+| `jsch.max_auth_tries` | `MaxAuthTries` | `6` |
+
+<Tip>
+System properties give you a quick way to adjust JSch behaviour without touching application code — useful for container deployments where environment-specific flags are passed via `JAVA_TOOL_OPTIONS` or similar.
+</Tip>

@@ -1,0 +1,169 @@
+---
+title: "OpenSSH certificate authentication in JSch"
+description: "Use OpenSSH certificates with JSch for scalable public-key authentication — covers all supported certificate types and CA signature algorithm configuration."
+---
+
+OpenSSH certificates let a certificate authority (CA) sign a public key and attach identity constraints — permitted principals, validity windows, and forced commands — without distributing trust to individual keys on every server. JSch supports OpenSSH certificates for both user authentication and host verification, added in version 2.28.0.
+
+## How OpenSSH certificates work
+
+A certificate is a regular SSH public key extended with:
+- A serial number and key identifier
+- One or more permitted **principals** (usernames or hostnames)
+- A **validity interval** (not-before and not-after timestamps)
+- Optional **extensions** and **critical options** (force-command, source-address, etc.)
+- A **CA signature** made with the CA's own key pair
+
+Servers that trust a CA public key accept any certificate signed by that CA for its listed principals during its validity window — eliminating the need to copy individual authorized keys to every host.
+
+## Supported certificate key types
+
+JSch supports all standard OpenSSH certificate types:
+
+| Certificate type | Base algorithm |
+|---|---|
+| `ssh-rsa-cert-v01@openssh.com` | RSA with SHA-1 |
+| `rsa-sha2-256-cert-v01@openssh.com` | RSA with SHA-256 |
+| `rsa-sha2-512-cert-v01@openssh.com` | RSA with SHA-512 |
+| `ssh-dss-cert-v01@openssh.com` | DSA |
+| `ecdsa-sha2-nistp256-cert-v01@openssh.com` | ECDSA P-256 |
+| `ecdsa-sha2-nistp384-cert-v01@openssh.com` | ECDSA P-384 |
+| `ecdsa-sha2-nistp521-cert-v01@openssh.com` | ECDSA P-521 |
+| `ssh-ed25519-cert-v01@openssh.com` | Ed25519 |
+| `ssh-ed448-cert-v01@openssh.com` | Ed448 |
+
+All certificate key types follow the naming convention `<algorithm>-cert-v01@openssh.com`.
+
+## Loading a certificate for user authentication
+
+JSch expects the private key file and the certificate file to sit alongside each other. Place the signed certificate at `<private-key-path>-cert.pub` next to the private key, then load the private key normally — JSch automatically discovers and loads the certificate.
+
+```bash
+# The certificate file must be named <private-key>-cert.pub
+ls ~/.ssh/
+# id_ed25519          <- private key
+# id_ed25519.pub      <- plain public key
+# id_ed25519-cert.pub <- signed certificate
+```
+
+```java
+import com.jcraft.jsch.JSch;
+import com.jcraft.jsch.Session;
+
+JSch jsch = new JSch();
+
+// Load the private key; JSch auto-loads the adjacent *-cert.pub file
+jsch.addIdentity("/home/alice/.ssh/id_ed25519");
+
+Session session = jsch.getSession("alice", "server.example.com", 22);
+session.setConfig("StrictHostKeyChecking", "no");
+session.connect();
+```
+
+You can also supply a passphrase for an encrypted private key:
+
+```java
+jsch.addIdentity(
+    "/home/alice/.ssh/id_ed25519",  // private key
+    "my-passphrase".getBytes()       // passphrase
+);
+```
+
+<Note>
+  The certificate file must be named exactly `<private-key-filename>-cert.pub`. For example, the certificate for `id_rsa` must be `id_rsa-cert.pub`. JSch will not find the certificate if the suffix is different.
+</Note>
+
+## Certificate types in the default PubkeyAcceptedAlgorithms list
+
+JSch includes certificate types at the front of the default `PubkeyAcceptedAlgorithms` list, so certificate-based authentication is preferred over plain public-key authentication when a certificate is present:
+
+```
+ssh-ed25519-cert-v01@openssh.com,
+ecdsa-sha2-nistp256-cert-v01@openssh.com,
+ecdsa-sha2-nistp384-cert-v01@openssh.com,
+ecdsa-sha2-nistp521-cert-v01@openssh.com,
+rsa-sha2-512-cert-v01@openssh.com,
+rsa-sha2-256-cert-v01@openssh.com,
+ssh-ed25519,ecdsa-sha2-nistp256,...
+```
+
+To restrict authentication to certificate types only:
+
+```java
+session.setConfig(
+    "PubkeyAcceptedAlgorithms",
+    "ssh-ed25519-cert-v01@openssh.com,rsa-sha2-256-cert-v01@openssh.com"
+);
+```
+
+## Host certificate verification
+
+When a server presents a host certificate, JSch validates it against the trusted CA public key in the known-hosts file. The `@cert-authority` marker in `known_hosts` tells JSch to treat the listed key as a CA:
+
+```
+# ~/.ssh/known_hosts
+@cert-authority *.example.com ssh-ed25519 AAAA... ca@example.com
+```
+
+If certificate validation fails, JSch falls back to validating the certificate's embedded plain public key against the known-hosts file by default. You can disable this fallback to enforce strict certificate checking:
+
+```java
+JSch.setConfig("host_certificate_to_key_fallback", "no");
+```
+
+## CA signature algorithms
+
+The `ca_signature_algorithms` configuration option controls which signature algorithms JSch accepts when verifying that a CA has signed a certificate. The default matches OpenSSH 8.2+ and excludes the legacy `ssh-rsa` (SHA-1) algorithm:
+
+```
+ssh-ed25519,
+ecdsa-sha2-nistp256,
+ecdsa-sha2-nistp384,
+ecdsa-sha2-nistp521,
+rsa-sha2-512,
+rsa-sha2-256
+```
+
+To allow an older CA that signs with RSA/SHA-1 (not recommended):
+
+```java
+JSch.setConfig(
+    "ca_signature_algorithms",
+    JSch.getConfig("ca_signature_algorithms") + ",ssh-rsa"
+);
+```
+
+To set the option per-session:
+
+```java
+session.setConfig(
+    "ca_signature_algorithms",
+    "ssh-ed25519,rsa-sha2-256,rsa-sha2-512"
+);
+```
+
+<Warning>
+  Allowing `ssh-rsa` as a CA signature algorithm permits SHA-1 signatures, which are no longer considered secure. Only enable this when connecting to infrastructure that cannot be upgraded.
+</Warning>
+
+## Issuing certificates with ssh-keygen
+
+JSch consumes certificates but does not issue them. Use the standard `ssh-keygen` tooling on the CA machine:
+
+```bash
+# Sign a user key with the CA's ed25519 key
+ssh-keygen -s ~/.ssh/ca_key \
+           -I "alice cert" \
+           -n alice \
+           -V +52w \
+           ~/.ssh/id_ed25519.pub
+
+# Sign a host key
+ssh-keygen -s ~/.ssh/ca_key \
+           -I "server.example.com" \
+           -h \
+           -n server.example.com \
+           /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+The signed output file (e.g. `id_ed25519-cert.pub`) is placed in the same directory as the input public key — exactly where JSch expects it.

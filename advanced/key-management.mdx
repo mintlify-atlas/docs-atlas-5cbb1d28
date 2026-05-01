@@ -1,0 +1,193 @@
+---
+title: "Generate and manage SSH keys with JSch"
+description: "Generate RSA, ECDSA, Ed25519, and Ed448 key pairs with JSch's KeyPair class, write PEM or OpenSSH v1 format keys to disk, load keys, and rotate passphrases."
+---
+
+JSch provides the `KeyPair` class to generate, load, serialize, and dispose of SSH key pairs entirely in Java. You can produce keys in the legacy OpenSSH PEM format or the newer OpenSSH v1 format (the `-----BEGIN OPENSSH PRIVATE KEY-----` envelope used by default in modern `ssh-keygen`), and you can protect private keys with a bcrypt-based passphrase at rest.
+
+## Supported key types
+
+<CardGroup cols={3}>
+  <Card title="RSA" icon="key">
+    Classic RSA. Recommended bit sizes: 3072 or 4096. Use `KeyPair.RSA`.
+  </Card>
+  <Card title="DSA" icon="key">
+    Legacy DSA (1024-bit). Supported for compatibility. Use `KeyPair.DSA`.
+  </Card>
+  <Card title="ECDSA" icon="key">
+    NIST P-256, P-384, or P-521. Use `KeyPair.ECDSA` with key sizes 256, 384, or 521.
+  </Card>
+  <Card title="Ed25519" icon="key">
+    Modern EdDSA on Curve25519. Requires Java 15+ or Bouncy Castle. Use `KeyPair.ED25519`.
+  </Card>
+  <Card title="Ed448" icon="key">
+    EdDSA on Curve448 (Goldilocks). Requires Java 15+ or Bouncy Castle. Use `KeyPair.ED448`.
+  </Card>
+</CardGroup>
+
+## Generating a key pair
+
+Call `KeyPair.genKeyPair(jsch, type, keySize)` to create a new key pair in memory. For Ed25519 and Ed448 the key size is fixed by the algorithm — pass `0`.
+
+```java
+import com.jcraft.jsch.JSch;
+import com.jcraft.jsch.KeyPair;
+
+JSch jsch = new JSch();
+
+// RSA 4096-bit
+KeyPair rsaKey = KeyPair.genKeyPair(jsch, KeyPair.RSA, 4096);
+
+// ECDSA P-256
+KeyPair ecKey = KeyPair.genKeyPair(jsch, KeyPair.ECDSA, 256);
+
+// Ed25519 (key size is fixed; pass 0)
+KeyPair edKey = KeyPair.genKeyPair(jsch, KeyPair.ED25519, 0);
+```
+
+## Writing keys to disk
+
+### PEM format (legacy OpenSSH)
+
+`writePrivateKey` writes the private key and `writePublicKey` writes the corresponding `.pub` file. Both accept a file path as a string. Passing a passphrase byte array encrypts the private key with AES/DES3.
+
+```java
+String privateKeyPath = "/home/alice/.ssh/id_rsa";
+String comment       = "alice@example.com";
+byte[] passphrase    = "correct horse battery staple".getBytes();
+
+KeyPair kpair = KeyPair.genKeyPair(jsch, KeyPair.RSA, 4096);
+
+kpair.writePrivateKey(privateKeyPath, passphrase);
+kpair.writePublicKey(privateKeyPath + ".pub", comment);
+
+System.out.println("Fingerprint: " + kpair.getFingerPrint());
+kpair.dispose(); // zero out private key material
+```
+
+To write without a passphrase omit the second argument or pass `null`:
+
+```java
+kpair.writePrivateKey(privateKeyPath); // unencrypted
+```
+
+### OpenSSH v1 format (recommended)
+
+The OpenSSH v1 format (added in JSch 2.27.0) stores all key types — including Ed25519 and Ed448 — in the `-----BEGIN OPENSSH PRIVATE KEY-----` envelope. Use `writeOpenSSHv1PrivateKey` instead of `writePrivateKey`.
+
+```java
+KeyPair edKey = KeyPair.genKeyPair(jsch, KeyPair.ED25519, 0);
+byte[] passphrase = "hunter2".getBytes();
+
+edKey.writeOpenSSHv1PrivateKey("/home/alice/.ssh/id_ed25519", passphrase);
+edKey.writePublicKey("/home/alice/.ssh/id_ed25519.pub", "alice@example.com");
+
+edKey.dispose();
+```
+
+The method also accepts an overload that lets you specify the encryption cipher and KDF rounds, mirroring `ssh-keygen -Z <cipher>` and `ssh-keygen -a <rounds>`:
+
+```java
+edKey.writeOpenSSHv1PrivateKey(
+    "/home/alice/.ssh/id_ed25519",
+    passphrase,
+    "aes256-gcm@openssh.com", // encryption cipher
+    32                        // bcrypt KDF rounds
+);
+```
+
+<Note>
+  The legacy `writePrivateKey` method does not support Ed25519 or Ed448 — use `writeOpenSSHv1PrivateKey` for those key types.
+</Note>
+
+## Loading an existing key pair
+
+Use `KeyPair.load` to read a private key from disk. JSch automatically detects the format (PEM, OpenSSH v1, PuTTY, PKCS8) and calls `decrypt` when the key is passphrase-protected.
+
+```java
+KeyPair kpair = KeyPair.load(jsch, "/home/alice/.ssh/id_ed25519");
+
+if (kpair.isEncrypted()) {
+    byte[] passphrase = promptUser(); // obtain from UI or secrets store
+    if (!kpair.decrypt(passphrase)) {
+        throw new RuntimeException("Wrong passphrase");
+    }
+}
+
+System.out.println("Fingerprint: " + kpair.getFingerPrint());
+kpair.dispose();
+```
+
+You can also supply the passphrase directly to `load`:
+
+```java
+KeyPair kpair = KeyPair.load(jsch, "/home/alice/.ssh/id_rsa", passphrase);
+```
+
+## Changing a passphrase
+
+Load the key, decrypt it with the old passphrase, then write it back with the new one. The existing file is overwritten in place.
+
+```java
+JSch jsch = new JSch();
+KeyPair kpair = KeyPair.load(jsch, "/home/alice/.ssh/id_rsa");
+
+if (kpair.isEncrypted()) {
+    byte[] oldPass = promptUser("Enter current passphrase");
+    while (!kpair.decrypt(oldPass)) {
+        Arrays.fill(oldPass, (byte) 0);
+        oldPass = promptUser("Wrong passphrase — try again");
+    }
+    Arrays.fill(oldPass, (byte) 0);
+}
+
+byte[] newPass = promptUser("Enter new passphrase (empty for none)");
+kpair.writePrivateKey("/home/alice/.ssh/id_rsa",
+    newPass.length > 0 ? newPass : null);
+
+kpair.dispose();
+Arrays.fill(newPass, (byte) 0);
+```
+
+<Warning>
+  Always call `kpair.dispose()` after you are finished with a key pair. This zeroes out the private key bytes in memory.
+</Warning>
+
+## Java version requirements
+
+<AccordionGroup>
+  <Accordion title="Ed25519 and Ed448">
+    These algorithms require Java 15 or later (`java.security` EdDSA support via JEP 339). On Java 8–14 you must add Bouncy Castle (`bcprov-jdk18on`) to the classpath — JSch will automatically use it as a fallback.
+  </Accordion>
+  <Accordion title="ECDSA and RSA">
+    Supported on all Java versions from Java 8 upward using the standard JCE provider.
+  </Accordion>
+  <Accordion title="PuTTY v3 and PKCS8 with SCrypt">
+    Require Bouncy Castle regardless of Java version.
+  </Accordion>
+</AccordionGroup>
+
+## Bouncy Castle dependency
+
+Add the `bcprov-jdk18on` artifact to your project to enable EdDSA on older JVMs, PuTTY v3 keys, SCrypt-encrypted PKCS8 keys, and the `chacha20-poly1305` cipher:
+
+<Tabs>
+  <Tab title="Maven">
+    ```xml
+    <dependency>
+      <groupId>org.bouncycastle</groupId>
+      <artifactId>bcprov-jdk18on</artifactId>
+      <version>1.84</version>
+    </dependency>
+    ```
+  </Tab>
+  <Tab title="Gradle">
+    ```groovy
+    implementation 'org.bouncycastle:bcprov-jdk18on:1.84'
+    ```
+  </Tab>
+</Tabs>
+
+<Tip>
+  Bouncy Castle is an optional runtime dependency. JSch probes for its presence at startup and uses JCE whenever the JVM provides the required algorithm natively.
+</Tip>

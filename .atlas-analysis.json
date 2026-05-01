@@ -1,0 +1,122 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "JSch",
+  "projectDescription": "A pure Java implementation of SSH2 that is a maintained fork of the original JSch library with modern algorithm support, security fixes, and OpenSSH compatibility.",
+  "theme": "luma",
+  "primaryColor": "#94cb04",
+  "lightColor": "#545454",
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "migration"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/authentication",
+              "guides/sftp",
+              "guides/port-forwarding",
+              "guides/proxy-configuration",
+              "guides/known-hosts",
+              "guides/logging"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "pages": [
+              "configuration/algorithms",
+              "configuration/openssh-config",
+              "configuration/system-properties"
+            ]
+          },
+          {
+            "group": "Advanced",
+            "pages": [
+              "advanced/key-management",
+              "advanced/agent-forwarding",
+              "advanced/certificates",
+              "advanced/post-quantum"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Core Classes",
+            "pages": [
+              "api/jsch",
+              "api/session",
+              "api/channel"
+            ]
+          },
+          {
+            "group": "Channels",
+            "pages": [
+              "api/channel-sftp",
+              "api/channel-exec",
+              "api/channel-shell"
+            ]
+          },
+          {
+            "group": "Identity & Keys",
+            "pages": [
+              "api/key-pair",
+              "api/identity",
+              "api/known-hosts"
+            ]
+          },
+          {
+            "group": "Exceptions",
+            "pages": [
+              "api/exceptions"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Drop-in replacement for com.jcraft:jsch with modern algorithm support",
+    "Support for rsa-sha2-256 and rsa-sha2-512 compatible with OpenSSH 8.8+",
+    "Multi-Release JAR supporting Java 8 through Java 25",
+    "Post-quantum cryptography support (ML-KEM, sntrup761)",
+    "OpenSSH certificate support for host and user authentication",
+    "Integrated SSH agent proxy (Pageant, ssh-agent, Windows OpenSSH agent)",
+    "SFTP, SCP, shell, exec, port forwarding, and X11 forwarding channels",
+    "Optional Bouncy Castle integration for extended algorithm support",
+    "OSGi-compatible bundle with optional dependencies",
+    "CVE-2023-48795 Terrapin attack mitigation via strict KEX extension"
+  ],
+  "publicApiSurface": [
+    "JSch - main entry point for creating sessions and managing identities",
+    "Session - represents an SSH session with connect/disconnect and channel management",
+    "Channel - base class for all SSH channel types",
+    "ChannelSftp - SFTP file transfer operations (get, put, ls, mkdir, rm, etc.)",
+    "ChannelExec - execute remote commands",
+    "ChannelShell - interactive shell session",
+    "ChannelDirectTCPIP - local port forwarding",
+    "KeyPair - SSH key pair generation, loading, and saving (RSA, DSA, ECDSA, Ed25519, Ed448)",
+    "KnownHosts - known hosts file management and host key verification",
+    "OpenSSHConfig - parse and use OpenSSH client config files",
+    "UserInfo - interface for user interaction (password prompts, host key confirmation)",
+    "UIKeyboardInteractive - keyboard-interactive authentication interface",
+    "Identity / IdentityRepository - custom identity/key sources",
+    "AgentProxy / AgentConnector - SSH agent integration",
+    "Logger - custom logging integration",
+    "Proxy / ProxyHTTP / ProxySOCKS4 / ProxySOCKS5 - proxy support",
+    "SftpATTRS - SFTP file attributes",
+    "SftpProgressMonitor - progress callbacks for SFTP transfers",
+    "JSchException and subclasses - typed exception hierarchy"
+  ]
+}

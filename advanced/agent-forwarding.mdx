@@ -1,0 +1,191 @@
+---
+title: "SSH agent forwarding and integration"
+description: "Connect JSch to ssh-agent on Linux, macOS, or Windows via SSHAgentConnector, PageantConnector, or WindowsSSHAgentConnector for passphrase-free authentication."
+---
+
+An SSH agent holds decrypted private keys in memory so that your application never has to prompt for a passphrase on every connection. JSch can delegate authentication to any running SSH agent via the `AgentConnector` interface, and can forward the agent to remote sessions opened through JSch so that onward hops can authenticate with the same keys.
+
+## How agent integration works
+
+<Steps>
+  <Step title="Create a connector">
+    Pick the connector that matches the agent on the current machine: `SSHAgentConnector` for Unix-socket agents on Linux/macOS, `PageantConnector` for PuTTY Pageant on Windows, or `WindowsSSHAgentConnector` for the Windows OpenSSH agent.
+  </Step>
+  <Step title="Wrap it in AgentIdentityRepository">
+    `AgentIdentityRepository` implements `IdentityRepository` and translates JSch's identity requests into the SSH agent protocol.
+  </Step>
+  <Step title="Register the repository with JSch">
+    Call `jsch.setIdentityRepository(repo)` so that all sessions opened from that `JSch` instance use the agent for public-key authentication.
+  </Step>
+  <Step title="Optionally enable forwarding">
+    Cast an open channel to `ChannelShell` (or `ChannelExec`) and call `setAgentForwarding(true)` before `channel.connect()` to forward the local agent to the remote server.
+  </Step>
+</Steps>
+
+## Connectors
+
+### SSHAgentConnector — Linux and macOS
+
+`SSHAgentConnector` communicates with the system `ssh-agent` through a Unix domain socket whose path is given by the `SSH_AUTH_SOCK` environment variable. It first tries the native Java 16+ `UnixDomainSocketChannel`, and falls back to junixsocket if available.
+
+```java
+import com.jcraft.jsch.AgentIdentityRepository;
+import com.jcraft.jsch.JSch;
+import com.jcraft.jsch.SSHAgentConnector;
+import com.jcraft.jsch.IdentityRepository;
+import com.jcraft.jsch.Session;
+
+JSch jsch = new JSch();
+
+IdentityRepository repo = new AgentIdentityRepository(new SSHAgentConnector());
+jsch.setIdentityRepository(repo);
+
+Session session = jsch.getSession("alice", "example.com", 22);
+session.setConfig("StrictHostKeyChecking", "no");
+session.connect();
+```
+
+You can also pass an explicit socket path if `SSH_AUTH_SOCK` is not set or you want to target a different agent instance:
+
+```java
+import java.nio.file.Paths;
+
+SSHAgentConnector connector = new SSHAgentConnector(
+    Paths.get("/run/user/1000/gnupg/S.gpg-agent.ssh")
+);
+IdentityRepository repo = new AgentIdentityRepository(connector);
+```
+
+### PageantConnector — Windows (PuTTY Pageant)
+
+`PageantConnector` communicates with a running Pageant instance using the Windows `WM_COPYDATA` shared memory protocol. It requires the `jna-jpms` and `jna-platform-jpms` JNA libraries at runtime.
+
+```java
+import com.jcraft.jsch.AgentIdentityRepository;
+import com.jcraft.jsch.PageantConnector;
+
+IdentityRepository repo = new AgentIdentityRepository(new PageantConnector());
+jsch.setIdentityRepository(repo);
+```
+
+`PageantConnector` throws `AgentProxyException` at construction time if it detects it is not running on Windows, so you can safely gate its use:
+
+```java
+try {
+    IdentityRepository repo = new AgentIdentityRepository(new PageantConnector());
+    jsch.setIdentityRepository(repo);
+} catch (AgentProxyException e) {
+    // not on Windows or Pageant not available — fall back to key files
+}
+```
+
+### WindowsSSHAgentConnector — Windows OpenSSH agent
+
+Added in JSch 2.27.8, `WindowsSSHAgentConnector` connects to the Windows OpenSSH agent service (`OpenSSH Authentication Agent`) through its named pipe at `\\.\pipe\openssh-ssh-agent`. No JNA dependency is required.
+
+```java
+import com.jcraft.jsch.AgentIdentityRepository;
+import com.jcraft.jsch.WindowsSSHAgentConnector;
+
+IdentityRepository repo = new AgentIdentityRepository(new WindowsSSHAgentConnector());
+jsch.setIdentityRepository(repo);
+```
+
+You can supply a custom named pipe path if the agent is configured to listen elsewhere:
+
+```java
+WindowsSSHAgentConnector connector =
+    new WindowsSSHAgentConnector("\\\\.\\pipe\\my-custom-agent");
+```
+
+<Note>
+  `WindowsSSHAgentConnector` targets the built-in Windows OpenSSH agent, not Pageant. Use `PageantConnector` if you rely on PuTTY Pageant.
+</Note>
+
+## Enabling agent forwarding on a channel
+
+Once the session is connected, open a shell or exec channel and call `setAgentForwarding(true)` before connecting the channel. The remote server must allow `AllowAgentForwarding` in its `sshd_config`.
+
+```java
+import com.jcraft.jsch.Channel;
+import com.jcraft.jsch.ChannelShell;
+
+Channel channel = session.openChannel("shell");
+((ChannelShell) channel).setAgentForwarding(true);
+
+channel.setInputStream(System.in);
+channel.setOutputStream(System.out);
+channel.connect();
+```
+
+## Complete example
+
+The following is the pattern used in the `JSchWithAgentProxy` example, adapted for clarity:
+
+```java
+import com.jcraft.jsch.*;
+
+JSch jsch = new JSch();
+
+// Choose your connector based on the platform
+IdentityRepository repo = new AgentIdentityRepository(new SSHAgentConnector());
+jsch.setIdentityRepository(repo);
+
+Session session = jsch.getSession("alice", "bastion.example.com", 22);
+session.setConfig("PreferredAuthentications", "publickey");
+session.setUserInfo(new MyUserInfo()); // handles host key confirmation
+session.connect();
+
+// Open a shell channel and forward the agent for onward hops
+Channel channel = session.openChannel("shell");
+((ChannelShell) channel).setAgentForwarding(true);
+channel.setInputStream(System.in);
+channel.setOutputStream(System.out);
+channel.connect();
+```
+
+## Optional dependencies
+
+<CardGroup cols={2}>
+  <Card title="junixsocket-common" icon="plug">
+    Needed by `SSHAgentConnector` on Java versions before 16 (before native Unix domain socket support). Add `com.kohlschutter.junixsocket:junixsocket-common` and `junixsocket-native-common` to your classpath.
+  </Card>
+  <Card title="jna-jpms / jna-platform-jpms" icon="plug">
+    Required by `PageantConnector`. Add `net.java.dev.jna:jna-jpms` and `net.java.dev.jna:jna-platform-jpms` to your classpath.
+  </Card>
+</CardGroup>
+
+<Tabs>
+  <Tab title="Maven (junixsocket)">
+    ```xml
+    <dependency>
+      <groupId>com.kohlschutter.junixsocket</groupId>
+      <artifactId>junixsocket-common</artifactId>
+      <version>2.10.1</version>
+    </dependency>
+    <dependency>
+      <groupId>com.kohlschutter.junixsocket</groupId>
+      <artifactId>junixsocket-native-common</artifactId>
+      <version>2.10.1</version>
+    </dependency>
+    ```
+  </Tab>
+  <Tab title="Maven (JNA for Pageant)">
+    ```xml
+    <dependency>
+      <groupId>net.java.dev.jna</groupId>
+      <artifactId>jna-jpms</artifactId>
+      <version>5.18.1</version>
+    </dependency>
+    <dependency>
+      <groupId>net.java.dev.jna</groupId>
+      <artifactId>jna-platform-jpms</artifactId>
+      <version>5.18.1</version>
+    </dependency>
+    ```
+  </Tab>
+</Tabs>
+
+<Warning>
+  If neither `SSH_AUTH_SOCK` nor junixsocket is available, `SSHAgentConnector` throws `AgentProxyException` at construction time. Always handle this exception and fall back to identity file authentication when the agent is not accessible.
+</Warning>

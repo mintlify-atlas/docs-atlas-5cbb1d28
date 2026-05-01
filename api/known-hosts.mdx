@@ -1,0 +1,364 @@
+---
+title: "KnownHosts and HostKeyRepository API class reference"
+description: "API reference for KnownHosts, HostKeyRepository, and HostKey — host key verification and the StrictHostKeyChecking configuration options in mwiede/jsch."
+---
+
+Host key verification protects SSH connections against man-in-the-middle attacks. JSch delegates this responsibility to a `HostKeyRepository`, which stores trusted host keys and checks whether a key presented by a server matches a known, trusted value. The default implementation is `KnownHosts`, which reads from and writes to an OpenSSH `~/.ssh/known_hosts`-format file.
+
+---
+
+## KnownHosts
+
+`com.jcraft.jsch.KnownHosts` — package-private class, accessed via `JSch` methods.
+
+`KnownHosts` implements `HostKeyRepository` and maintains an in-memory pool of `HostKey` objects loaded from a file or stream. You do not instantiate `KnownHosts` directly; instead call `JSch.setKnownHosts()` or `JSch.getHostKeyRepository()`.
+
+---
+
+### setKnownHosts(String filename)
+
+```java
+void setKnownHosts(String filename) throws JSchException
+```
+
+Replaces the current known-hosts pool by reading `filename`. Tilde expansion is applied to the path. If the file does not exist, the method silently succeeds with an empty pool (a non-existent file is considered valid for new setups).
+
+<ParamField path="filename" type="String" required>
+  Absolute or `~`-prefixed path to the known-hosts file.
+</ParamField>
+
+**Throws** `JSchException` if the file exists but cannot be parsed.
+
+---
+
+### setKnownHosts(InputStream stream)
+
+```java
+void setKnownHosts(InputStream stream) throws JSchException
+```
+
+Replaces the current known-hosts pool from an input stream. The stream is closed after reading. The in-memory `known_hosts` filename is cleared when this form is used, so automatic persistence is disabled.
+
+<ParamField path="stream" type="InputStream" required>
+  A stream containing known-hosts lines in OpenSSH format.
+</ParamField>
+
+---
+
+### check(String host, byte[] key)
+
+```java
+int check(String host, byte[] key)
+```
+
+Checks whether `host` is associated with `key` in the repository.
+
+<ParamField path="host" type="String" required>
+  The server hostname or IP address, optionally with a port in the form `[host]:port`.
+</ParamField>
+<ParamField path="key" type="byte[]" required>
+  The raw public key blob presented by the server.
+</ParamField>
+
+**Returns** one of the `HostKeyRepository` constants:
+
+| Return value | Constant | Meaning |
+|---|---|---|
+| `0` | `OK` | The host is known and the key matches. |
+| `1` | `NOT_INCLUDED` | The host has no entry in the repository. |
+| `2` | `CHANGED` | The host is known but the key has changed — possible MITM. |
+
+---
+
+### add(HostKey hostkey, UserInfo ui)
+
+```java
+void add(HostKey hostkey, UserInfo ui)
+```
+
+Adds `hostkey` to the in-memory pool. If the repository was loaded from a file, the new entry is appended to that file. `ui` is used to display confirmation prompts when required by the `StrictHostKeyChecking` policy.
+
+<ParamField path="hostkey" type="HostKey" required>
+  The host key to trust.
+</ParamField>
+<ParamField path="ui" type="UserInfo">
+  A `UserInfo` implementation for prompting the user. May be `null` if no prompting is needed.
+</ParamField>
+
+---
+
+### remove(String host, String type)
+
+```java
+void remove(String host, String type)
+```
+
+Removes all entries for `host` with the given key type string (e.g. `"ssh-rsa"`, `"ssh-ed25519"`). Pass `null` for `type` to remove all key types for that host.
+
+<ParamField path="host" type="String" required>
+  Hostname or IP to remove.
+</ParamField>
+<ParamField path="type" type="String">
+  SSH algorithm name, or `null` to match any type.
+</ParamField>
+
+---
+
+### remove(String host, String type, byte[] key)
+
+```java
+void remove(String host, String type, byte[] key)
+```
+
+Removes the specific entry matching `host`, `type`, and `key`. All three must match for an entry to be deleted.
+
+<ParamField path="host" type="String" required>
+  Hostname or IP to match.
+</ParamField>
+<ParamField path="type" type="String" required>
+  SSH algorithm name.
+</ParamField>
+<ParamField path="key" type="byte[]" required>
+  Public key blob to match.
+</ParamField>
+
+---
+
+### getHostKey()
+
+```java
+HostKey[] getHostKey()
+```
+
+Returns all host keys currently in the repository.
+
+---
+
+### getHostKey(String host, String type)
+
+```java
+HostKey[] getHostKey(String host, String type)
+```
+
+Returns host keys matching `host` and `type`. Pass `null` for either parameter to match all hosts or all types respectively.
+
+<ParamField path="host" type="String">
+  Hostname to filter by, or `null` for all hosts.
+</ParamField>
+<ParamField path="type" type="String">
+  Key type to filter by (e.g. `"ssh-ed25519"`), or `null` for all types.
+</ParamField>
+
+---
+
+### getKnownHostsRepositoryID()
+
+```java
+String getKnownHostsRepositoryID()
+```
+
+Returns the path to the known-hosts file used by this repository, or `null` if the repository was loaded from a stream.
+
+---
+
+## HostKeyRepository interface
+
+`com.jcraft.jsch.HostKeyRepository`
+
+`HostKeyRepository` is the interface that JSch queries during connection setup. Implement it to replace the `KnownHosts` default — for example to store known hosts in a database or to consult a central trust service.
+
+### Constants
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `OK` | `0` | Host known, key matches |
+| `NOT_INCLUDED` | `1` | Host not in repository |
+| `CHANGED` | `2` | Host known but key has changed |
+
+### Methods summary
+
+| Method | Description |
+|---|---|
+| `int check(String host, byte[] key)` | Check a host/key pair against the repository. |
+| `void add(HostKey hostkey, UserInfo ui)` | Add a trusted host key. |
+| `void remove(String host, String type)` | Remove all keys of a given type for a host. |
+| `void remove(String host, String type, byte[] key)` | Remove a specific host key. |
+| `String getKnownHostsRepositoryID()` | Return a string identifier for this repository. |
+| `HostKey[] getHostKey()` | Return all known host keys. |
+| `HostKey[] getHostKey(String host, String type)` | Return filtered host keys. |
+
+---
+
+## HostKey
+
+`com.jcraft.jsch.HostKey`
+
+A `HostKey` represents a single entry in a known-hosts file — the association between a hostname pattern and a public key.
+
+### Constructors
+
+```java
+public HostKey(String host, byte[] key) throws JSchException
+```
+
+Creates a `HostKey` with auto-detected type. The type is inferred by examining bytes inside `key`.
+
+```java
+public HostKey(String host, int type, byte[] key) throws JSchException
+```
+
+Creates a `HostKey` with an explicit type constant.
+
+```java
+public HostKey(String host, int type, byte[] key, String comment) throws JSchException
+```
+
+Creates a `HostKey` with an explicit type and a comment.
+
+```java
+public HostKey(String marker, String host, int type, byte[] key, String comment)
+    throws JSchException
+```
+
+Full constructor. `marker` is an optional OpenSSH marker such as `"@cert-authority"` or `"@revoked"`.
+
+### Type constants
+
+| Constant | Value | Algorithm |
+|---|---|---|
+| `HostKey.SSHDSS` | `1` | ssh-dss |
+| `HostKey.SSHRSA` | `2` | ssh-rsa |
+| `HostKey.ECDSA256` | `3` | ecdsa-sha2-nistp256 |
+| `HostKey.ECDSA384` | `4` | ecdsa-sha2-nistp384 |
+| `HostKey.ECDSA521` | `5` | ecdsa-sha2-nistp521 |
+| `HostKey.ED25519` | `6` | ssh-ed25519 |
+| `HostKey.ED448` | `7` | ssh-ed448 |
+| `HostKey.UNKNOWN` | `-1` | Could not be determined |
+| `HostKey.GUESS` | `0` | Auto-detect from blob |
+
+### getHost()
+
+```java
+public String getHost()
+```
+
+Returns the hostname pattern stored in this entry. May be a comma-separated list of hostnames, an IP address, or a hashed hostname (`|1|...`).
+
+### getType()
+
+```java
+public String getType()
+```
+
+Returns the SSH algorithm name string for this key, such as `"ssh-ed25519"` or `"ecdsa-sha2-nistp256"`.
+
+### getKey()
+
+```java
+public String getKey()
+```
+
+Returns the Base64-encoded public key blob suitable for inclusion in a known-hosts line.
+
+### getFingerPrint(JSch jsch)
+
+```java
+public String getFingerPrint(JSch jsch)
+```
+
+Returns the SHA-256 fingerprint of this host key in the `SHA256:<base64>` format used by OpenSSH.
+
+### getComment()
+
+```java
+public String getComment()
+```
+
+Returns the optional comment field from the known-hosts entry, or `null` if there is none.
+
+---
+
+## StrictHostKeyChecking
+
+The `StrictHostKeyChecking` session configuration key controls how JSch responds when `check()` does not return `OK`. Set it via `session.setConfig("StrictHostKeyChecking", value)`.
+
+| Value | Behaviour |
+|---|---|
+| `"yes"` | Refuse to connect if the host key is unknown or has changed. No entry is added automatically. |
+| `"no"` | Accept any host key, including changed keys. Adds new hosts automatically. |
+| `"ask"` | Prompt the user via `UserInfo.promptYesNo()` for unknown hosts. Refuse changed keys (default). |
+| `"accept-new"` | Automatically accept and record keys for hosts not yet in the repository. Refuse changed keys. |
+
+The default value is `"ask"`.
+
+---
+
+## Implementing a custom HostKeyRepository
+
+The skeleton below stores host keys in a `Map` rather than a file.
+
+```java
+import com.jcraft.jsch.*;
+import java.util.*;
+
+public class MapHostKeyRepository implements HostKeyRepository {
+
+    // key: "host:type", value: public key blob
+    private final Map<String, byte[]> store = new HashMap<>();
+
+    @Override
+    public int check(String host, byte[] key) {
+        String type = inferType(key); // implement based on blob prefix
+        byte[] known = store.get(host + ":" + type);
+        if (known == null) return NOT_INCLUDED;
+        return Arrays.equals(known, key) ? OK : CHANGED;
+    }
+
+    @Override
+    public void add(HostKey hostkey, UserInfo ui) {
+        store.put(hostkey.getHost() + ":" + hostkey.getType(),
+                  hostkey.key); // HostKey.key is protected; use a subclass or reflection
+    }
+
+    @Override
+    public void remove(String host, String type) {
+        store.entrySet().removeIf(e -> e.getKey().startsWith(host + ":"));
+    }
+
+    @Override
+    public void remove(String host, String type, byte[] key) {
+        store.remove(host + ":" + type);
+    }
+
+    @Override
+    public String getKnownHostsRepositoryID() { return "MapHostKeyRepository"; }
+
+    @Override
+    public HostKey[] getHostKey() {
+        return new HostKey[0]; // simplified
+    }
+
+    @Override
+    public HostKey[] getHostKey(String host, String type) {
+        return new HostKey[0]; // simplified
+    }
+
+    private String inferType(byte[] key) {
+        // Parse the first length-prefixed string from the wire-format blob
+        int len = ((key[0] & 0xff) << 24) | ((key[1] & 0xff) << 16)
+                | ((key[2] & 0xff) << 8) | (key[3] & 0xff);
+        return new String(key, 4, len);
+    }
+}
+```
+
+Register it before connecting:
+
+```java
+JSch jsch = new JSch();
+jsch.setHostKeyRepository(new MapHostKeyRepository());
+
+Session session = jsch.getSession("user", "host");
+session.setConfig("StrictHostKeyChecking", "yes");
+session.connect();
+```

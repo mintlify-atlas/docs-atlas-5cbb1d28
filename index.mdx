@@ -1,133 +1,103 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
-icon: 'star'
+title: "JSch: Pure Java SSH2 Library"
+description: "JSch is a maintained Java SSH2 library — a drop-in replacement for com.jcraft:jsch with OpenSSH 8.8+ compatibility, modern crypto, and post-quantum KEX."
 ---
 
-## Setting up
+JSch is a pure Java SSH2 library maintained as an active fork of the original `com.jcraft:jsch`. It provides a drop-in replacement that supports modern cryptographic algorithms required by current OpenSSH versions, including `rsa-sha2-256`, `rsa-sha2-512`, Ed25519, ECDSA, and post-quantum key exchange — all without additional dependencies on Java 11+.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Add JSch to your project and make your first SSH connection in minutes
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Migration Guide" icon="arrow-right-arrow-left" href="/migration">
+    Replace com.jcraft:jsch with a single dependency change
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Authentication Guide" icon="key" href="/guides/authentication">
+    Password, public key, keyboard-interactive, and agent authentication
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="API Reference" icon="code" href="/api/jsch">
+    Full reference for JSch, Session, Channel, and all public classes
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Why use this fork?
 
-Everything you need to create world-class documentation.
+OpenSSH [disabled RSA/SHA1 (`ssh-rsa`) by default in release 8.8](https://www.openssh.com/txt/release-8.8). The original `com.jcraft:jsch` is no longer maintained and does not support the `rsa-sha2-256` / `rsa-sha2-512` algorithms required by modern servers. This fork adds full OpenSSH compatibility while remaining API-compatible with the original library.
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
+<CardGroup cols={2}>
+  <Card title="SFTP File Transfers" icon="file-arrow-up" href="/guides/sftp">
+    Upload, download, and manage remote files over SFTP
   </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
+  <Card title="Port Forwarding" icon="network-wired" href="/guides/port-forwarding">
+    Local and remote TCP port forwarding through SSH tunnels
   </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
+  <Card title="Algorithm Configuration" icon="sliders" href="/configuration/algorithms">
+    Configure ciphers, MACs, key exchange, and host key algorithms
   </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
+  <Card title="Post-Quantum Cryptography" icon="shield-halved" href="/advanced/post-quantum">
+    ML-KEM and sntrup761 hybrid key exchange support
   </Card>
-</Columns>
+</CardGroup>
 
-## Make your content agent ready
+## Get started in three steps
 
-Make your docs work for humans and AI agents alike.
+<Steps>
+  <Step title="Add the dependency">
+    Add `com.github.mwiede:jsch` to your Maven or Gradle build file.
 
-<Columns cols={2}>
-  <Card
-    title="Prompt component"
-    icon="robot"
-    href="/agent-ready/prompt"
-  >
-    Embed shareable AI prompts readers can copy or open in Cursor.
-  </Card>
-  <Card
-    title="Visibility"
-    icon="eye"
-    href="/agent-ready/visibility"
-  >
-    Show different content to humans and agents reading your docs.
-  </Card>
-  <Card
-    title="Contextual menu"
-    icon="bolt"
-    href="/agent-ready/contextual"
-  >
-    Give readers one-click access to Claude, ChatGPT, Cursor, and more.
-  </Card>
-  <Card
-    title="AI coding tools"
-    icon="wand-magic-sparkles"
-    href="/ai-tools/claude-code"
-  >
-    Set up Claude Code, Cursor, or Windsurf with Mintlify's skill.
-  </Card>
-</Columns>
+    ```xml pom.xml
+    <dependency>
+      <groupId>com.github.mwiede</groupId>
+      <artifactId>jsch</artifactId>
+      <version>2.28.0</version>
+    </dependency>
+    ```
+  </Step>
+  <Step title="Create a session">
+    Instantiate `JSch`, create a `Session`, and connect to your SSH server.
 
-## Need inspiration?
+    ```java
+    JSch jsch = new JSch();
+    jsch.addIdentity("/home/user/.ssh/id_ed25519");
+    Session session = jsch.getSession("user", "example.com", 22);
+    session.setConfig("StrictHostKeyChecking", "accept-new");
+    session.connect();
+    ```
+  </Step>
+  <Step title="Open a channel">
+    Open a channel for shell, exec, or SFTP operations, then disconnect when done.
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+    ```java
+    ChannelExec channel = (ChannelExec) session.openChannel("exec");
+    channel.setCommand("hostname");
+    channel.setOutputStream(System.out);
+    channel.connect();
+    // ... wait for completion
+    channel.disconnect();
+    session.disconnect();
+    ```
+  </Step>
+</Steps>
+
+## Key features
+
+<CardGroup cols={2}>
+  <Card title="OpenSSH 8.8+ compatible" icon="circle-check">
+    Supports rsa-sha2-256 and rsa-sha2-512 required after OpenSSH disabled ssh-rsa by default
+  </Card>
+  <Card title="Multi-Release JAR" icon="layer-group">
+    Java 8 minimum with enhanced algorithms automatically enabled on Java 11, 15, and later
+  </Card>
+  <Card title="OpenSSH certificates" icon="certificate">
+    Full support for OpenSSH certificate-based host and user authentication
+  </Card>
+  <Card title="Agent integration" icon="shield">
+    Works with ssh-agent on Linux/macOS, Pageant on Windows, and the Windows OpenSSH agent
+  </Card>
+  <Card title="Post-quantum KEX" icon="atom">
+    ML-KEM (NIST FIPS 203) and sntrup761 hybrid key exchange algorithms
+  </Card>
+  <Card title="Security hardened" icon="lock">
+    Addresses CVE-2023-48795 (Terrapin) and enforces modern algorithm defaults
+  </Card>
+</CardGroup>

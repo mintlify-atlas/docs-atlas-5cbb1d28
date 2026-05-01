@@ -1,0 +1,660 @@
+---
+title: "Session class reference"
+description: "Complete API reference for the Session class — connect, authenticate, open channels, configure port forwarding, and manage an active SSH session."
+---
+
+A `Session` represents a single SSH-2 connection to a remote host. You obtain one via `JSch.getSession()` and must call `connect()` before performing any operations. After the session is authenticated you can open multiple channels of different types concurrently over the same connection.
+
+The `Session` constructor is package-private; always create sessions through `JSch.getSession()`.
+
+---
+
+## Connection lifecycle
+
+### connect()
+
+```java
+public void connect() throws JSchException
+```
+
+Establishes the TCP connection, completes the SSH key exchange, and authenticates using the configured credentials (password, public key, or keyboard-interactive). Uses the timeout set by `setTimeout()`, defaulting to 0 (no timeout).
+
+Throws `JSchException` if the connection fails, host key verification is rejected, or all authentication methods are exhausted.
+
+---
+
+### connect(int timeout)
+
+```java
+public void connect(int connectTimeout) throws JSchException
+```
+
+Same as `connect()` but applies `connectTimeout` milliseconds as the connection-establishment deadline. A value of `0` means no timeout.
+
+<ParamField path="connectTimeout" type="int" required>
+  Maximum time in milliseconds to wait for the connection to complete. `0` means wait indefinitely.
+</ParamField>
+
+```java
+Session session = jsch.getSession("alice", "example.com", 22);
+session.setPassword(password);
+session.connect(10_000); // 10 second limit
+```
+
+---
+
+### disconnect()
+
+```java
+public void disconnect()
+```
+
+Gracefully closes all open channels, removes port-forwarding rules, sends `SSH_MSG_DISCONNECT`, and releases all resources. Safe to call on an already-disconnected session.
+
+```java
+try {
+    session.connect();
+    // ... use session ...
+} finally {
+    session.disconnect();
+}
+```
+
+---
+
+### isConnected()
+
+```java
+public boolean isConnected()
+```
+
+Returns `true` if the session has successfully connected and not yet disconnected.
+
+---
+
+### setTimeout(int timeout)
+
+```java
+public void setTimeout(int timeout) throws JSchException
+```
+
+Sets the `SO_TIMEOUT` on the underlying socket in milliseconds. If the socket is already connected, the timeout is applied immediately. A value of `0` disables the socket timeout.
+
+<ParamField path="timeout" type="int" required>
+  Socket timeout in milliseconds. Must be non-negative.
+</ParamField>
+
+---
+
+### getTimeout()
+
+```java
+public int getTimeout()
+```
+
+Returns the current socket timeout in milliseconds.
+
+---
+
+## Authentication credentials
+
+### setPassword(byte[] password)
+
+```java
+public void setPassword(byte[] password)
+```
+
+Sets the password used for password-based authentication. The byte array is copied internally. Call before `connect()`.
+
+<ParamField path="password" type="byte[]" required>
+  Password bytes. Consider using `StandardCharsets.UTF_8` for encoding.
+</ParamField>
+
+```java
+byte[] pw = "s3cr3t".getBytes(StandardCharsets.UTF_8);
+session.setPassword(pw);
+Arrays.fill(pw, (byte) 0);
+```
+
+---
+
+### setPassword(String password)
+
+```java
+@Deprecated
+public void setPassword(String password)
+```
+
+String-based variant. Deprecated — prefer `setPassword(byte[])` to avoid heap string leaks.
+
+---
+
+### setUserInfo(UserInfo userinfo)
+
+```java
+public void setUserInfo(UserInfo userinfo)
+```
+
+Registers a `UserInfo` callback used during interactive authentication. The library calls `UserInfo.getPassword()`, `UserInfo.getPassphrase()`, and `UserInfo.promptYesNo()` (for host key prompts) during `connect()`.
+
+<ParamField path="userinfo" type="UserInfo" required>
+  Callback object implementing `com.jcraft.jsch.UserInfo`.
+</ParamField>
+
+---
+
+### getUserInfo()
+
+```java
+public UserInfo getUserInfo()
+```
+
+Returns the currently registered `UserInfo`, or `null`.
+
+---
+
+## Channel management
+
+### openChannel(String type)
+
+```java
+public Channel openChannel(String type) throws JSchException
+```
+
+Creates and returns an unopened channel of the specified type. The session must be connected. Call `channel.connect()` (or configure the channel first) before using it.
+
+<ParamField path="type" type="String" required>
+  Channel type string. Supported values:
+
+  | Value | Class | Purpose |
+  |---|---|---|
+  | `"shell"` | `ChannelShell` | Interactive shell session |
+  | `"exec"` | `ChannelExec` | Execute a single command |
+  | `"sftp"` | `ChannelSftp` | SFTP file transfer subsystem |
+  | `"subsystem"` | `ChannelSubsystem` | Generic SSH subsystem |
+  | `"direct-tcpip"` | `ChannelDirectTCPIP` | Local-to-remote TCP tunnel |
+  | `"forwarded-tcpip"` | `ChannelForwardedTCPIP` | Remote-to-local TCP tunnel |
+</ParamField>
+
+**Returns** `Channel` subclass corresponding to `type`, or `null` if the session is disconnecting.
+
+#### Shell channel
+
+```java
+ChannelShell shell = (ChannelShell) session.openChannel("shell");
+shell.setInputStream(System.in, true);
+shell.setOutputStream(System.out);
+shell.connect();
+```
+
+#### Exec channel
+
+```java
+ChannelExec exec = (ChannelExec) session.openChannel("exec");
+exec.setCommand("ls -la /tmp");
+InputStream out = exec.getInputStream();
+exec.connect();
+
+try (BufferedReader reader = new BufferedReader(new InputStreamReader(out))) {
+    reader.lines().forEach(System.out::println);
+}
+exec.disconnect();
+```
+
+#### SFTP channel
+
+```java
+ChannelSftp sftp = (ChannelSftp) session.openChannel("sftp");
+sftp.connect();
+sftp.put("/local/file.txt", "/remote/file.txt");
+sftp.disconnect();
+```
+
+#### Direct TCP-IP tunnel
+
+```java
+ChannelDirectTCPIP tunnel = (ChannelDirectTCPIP) session.openChannel("direct-tcpip");
+tunnel.setHost("db.internal");
+tunnel.setPort(5432);
+tunnel.connect();
+```
+
+---
+
+## Session-level configuration
+
+These methods set per-session values that take precedence over the global `JSch.setConfig()` defaults.
+
+### setConfig(String key, String value)
+
+```java
+public void setConfig(String key, String value)
+```
+
+Sets a single configuration property on this session.
+
+<ParamField path="key" type="String" required>
+  Configuration key (e.g. `"StrictHostKeyChecking"`, `"PreferredAuthentications"`).
+</ParamField>
+<ParamField path="value" type="String" required>
+  Configuration value.
+</ParamField>
+
+```java
+session.setConfig("StrictHostKeyChecking", "no");
+session.setConfig("PreferredAuthentications", "publickey,password");
+```
+
+---
+
+### setConfig(Properties config)
+
+```java
+public void setConfig(Properties config)
+```
+
+Sets multiple configuration values from a `java.util.Properties` object.
+
+<ParamField path="config" type="Properties" required>
+  Properties to merge into this session's configuration.
+</ParamField>
+
+---
+
+### setConfig(Hashtable config)
+
+```java
+public void setConfig(Hashtable<String, String> newconf)
+```
+
+Sets multiple configuration values from a `Hashtable`.
+
+---
+
+### getConfig(String key)
+
+```java
+public String getConfig(String key)
+```
+
+Returns the effective value for `key`, checking the session-level config first, then falling back to the global `JSch` config.
+
+<ParamField path="key" type="String" required>
+  Configuration key to look up.
+</ParamField>
+
+**Returns** `String` or `null`.
+
+---
+
+## Keep-alive
+
+### setServerAliveInterval(int interval)
+
+```java
+public void setServerAliveInterval(int interval) throws JSchException
+```
+
+Sets the interval in milliseconds at which keep-alive messages are sent to prevent idle-timeout disconnection. A value of `0` disables keep-alives (the default). Also sets `SO_TIMEOUT` on the socket via `setTimeout()`.
+
+<ParamField path="interval" type="int" required>
+  Interval in milliseconds. `0` disables keep-alive.
+</ParamField>
+
+```java
+session.setServerAliveInterval(60_000); // ping every 60 s
+session.setServerAliveCountMax(3);       // disconnect after 3 missed replies
+```
+
+---
+
+### getServerAliveInterval()
+
+```java
+public int getServerAliveInterval()
+```
+
+Returns the current keep-alive interval in milliseconds.
+
+---
+
+### setServerAliveCountMax(int count)
+
+```java
+public void setServerAliveCountMax(int count)
+```
+
+Sets the maximum number of unanswered keep-alive messages before the connection is considered dead and disconnected. Default is `1`.
+
+<ParamField path="count" type="int" required>
+  Maximum unanswered keep-alive count.
+</ParamField>
+
+---
+
+### getServerAliveCountMax()
+
+```java
+public int getServerAliveCountMax()
+```
+
+Returns the current maximum unanswered keep-alive count.
+
+---
+
+## Local port forwarding
+
+### setPortForwardingL(int lport, String host, int rport)
+
+```java
+public int setPortForwardingL(int lport, String host, int rport) throws JSchException
+```
+
+Starts local port forwarding, binding to `127.0.0.1:lport` on the local machine. Connections to that local port are tunnelled through the session to `host:rport` as seen from the SSH server. If `lport` is `0`, the OS picks a free port.
+
+<ParamField path="lport" type="int" required>
+  Local port to bind. Use `0` for an OS-assigned port.
+</ParamField>
+<ParamField path="host" type="String" required>
+  Target host reachable from the SSH server.
+</ParamField>
+<ParamField path="rport" type="int" required>
+  Target port on `host`.
+</ParamField>
+
+**Returns** `int` — the actual local port that was bound.
+
+```java
+// Forward localhost:15432 → database.internal:5432 via SSH server
+int assignedPort = session.setPortForwardingL(15432, "database.internal", 5432);
+```
+
+---
+
+### setPortForwardingL(String conf)
+
+```java
+public int setPortForwardingL(String conf) throws JSchException
+```
+
+Configures local port forwarding from a string in the format `[bind_address:]lport:host:rport`. This mirrors the `LocalForward` syntax from `~/.ssh/config`.
+
+<ParamField path="conf" type="String" required>
+  Forwarding specification. Examples: `"8080:web.internal:80"`, `"127.0.0.1:8080:web.internal:80"`.
+</ParamField>
+
+**Returns** `int` — the bound local port.
+
+```java
+session.setPortForwardingL("8080:web.internal:80");
+session.setPortForwardingL("*:9090:metrics.internal:9090"); // bind all interfaces
+```
+
+---
+
+### delPortForwardingL(int lport)
+
+```java
+public void delPortForwardingL(int lport) throws JSchException
+```
+
+Cancels the local port forwarding on `127.0.0.1:lport`.
+
+<ParamField path="lport" type="int" required>
+  Local port to stop forwarding.
+</ParamField>
+
+---
+
+### getPortForwardingL()
+
+```java
+public String[] getPortForwardingL() throws JSchException
+```
+
+Returns an array of active local-forwarding specs in `"lport:host:hostport"` format.
+
+---
+
+## Remote port forwarding
+
+### setPortForwardingR(int rport, String host, int lport)
+
+```java
+public void setPortForwardingR(int rport, String host, int lport) throws JSchException
+```
+
+Instructs the SSH server to listen on `rport` and forward incoming connections to `host:lport` as reachable from the local machine.
+
+<ParamField path="rport" type="int" required>
+  Port to open on the remote SSH server. Use `0` for server-assigned.
+</ParamField>
+<ParamField path="host" type="String" required>
+  Target host reachable from the local machine.
+</ParamField>
+<ParamField path="lport" type="int" required>
+  Target port on `host`.
+</ParamField>
+
+```java
+// Forward remote:8080 → localhost:8080
+session.setPortForwardingR(8080, "localhost", 8080);
+```
+
+---
+
+### setPortForwardingR(String conf)
+
+```java
+public int setPortForwardingR(String conf) throws JSchException
+```
+
+Configures remote port forwarding from a string in the format `[bind_address:]rport:host:lport`.
+
+<ParamField path="conf" type="String" required>
+  Forwarding specification, e.g. `"8080:localhost:8080"`.
+</ParamField>
+
+**Returns** `int` — the port allocated on the remote.
+
+---
+
+### delPortForwardingR(int rport)
+
+```java
+public void delPortForwardingR(int rport) throws JSchException
+```
+
+Cancels the remote port forwarding on port `rport`.
+
+<ParamField path="rport" type="int" required>
+  Remote port to stop forwarding.
+</ParamField>
+
+---
+
+### getPortForwardingR()
+
+```java
+public String[] getPortForwardingR() throws JSchException
+```
+
+Returns an array of active remote-forwarding specs in `"rport:host:hostport"` format.
+
+---
+
+## Accessors
+
+### getHost()
+
+```java
+public String getHost()
+```
+
+Returns the hostname as configured (may differ from `org_host` if a `ConfigRepository` redirected it).
+
+---
+
+### getPort()
+
+```java
+public int getPort()
+```
+
+Returns the TCP port number.
+
+---
+
+### getUserName()
+
+```java
+public String getUserName()
+```
+
+Returns the authenticated username.
+
+---
+
+### getHostKey()
+
+```java
+public HostKey getHostKey()
+```
+
+Returns the server's host key as presented during the last key exchange. Available after `connect()`.
+
+---
+
+### getServerVersion()
+
+```java
+public String getServerVersion()
+```
+
+Returns the remote server's SSH version string (e.g. `"SSH-2.0-OpenSSH_9.6"`).
+
+---
+
+### getClientVersion()
+
+```java
+public String getClientVersion()
+```
+
+Returns the client version string sent to the server (e.g. `"SSH-2.0-JSCH_0.2.23"`).
+
+---
+
+## Thread factory
+
+### setThreadFactory(ThreadFactory factory)
+
+```java
+public void setThreadFactory(ThreadFactory threadFactory)
+```
+
+Replaces the `ThreadFactory` used to create internal threads (the session reader loop, port-forwarding watchers). Must not be `null`. Use this to create virtual threads on Java 21+ or to set custom thread names/priorities.
+
+<ParamField path="threadFactory" type="ThreadFactory" required>
+  Custom factory. Must not be `null`.
+</ParamField>
+
+```java
+// Use virtual threads (Java 21+)
+session.setThreadFactory(Thread.ofVirtual().factory());
+```
+
+---
+
+### getThreadFactory()
+
+```java
+public ThreadFactory getThreadFactory()
+```
+
+Returns the active `ThreadFactory`.
+
+---
+
+## Logging
+
+### setLogger(Logger logger)
+
+```java
+public void setLogger(Logger logger)
+```
+
+Sets a per-session logger. Overrides the `JSch` instance logger for this session. Pass `null` to fall back to the instance logger.
+
+---
+
+### getLogger()
+
+```java
+public Logger getLogger()
+```
+
+Returns the logger in effect for this session.
+
+---
+
+## Other utilities
+
+### setProxy(Proxy proxy)
+
+```java
+public void setProxy(Proxy proxy)
+```
+
+Routes the TCP connection through an HTTP or SOCKS proxy. Must be called before `connect()`. Built-in implementations: `ProxyHTTP`, `ProxySOCKS4`, `ProxySOCKS5`.
+
+```java
+session.setProxy(new ProxyHTTP("proxy.corp.example", 3128));
+```
+
+---
+
+### setDaemonThread(boolean enable)
+
+```java
+public void setDaemonThread(boolean enable)
+```
+
+When `true`, the internal session thread and port-forwarding threads are created as daemon threads, so they do not prevent JVM shutdown.
+
+---
+
+### sendKeepAliveMsg()
+
+```java
+public void sendKeepAliveMsg() throws Exception
+```
+
+Sends a single `keepalive@jcraft.com` global request immediately. Normally keep-alives are sent automatically by `setServerAliveInterval()`; use this method only for manual control.
+
+---
+
+### rekey()
+
+```java
+public void rekey() throws Exception
+```
+
+Initiates a re-key exchange with the server without disconnecting.
+
+---
+
+### getStreamForwarder(String host, int port)
+
+```java
+public Channel getStreamForwarder(String host, int port) throws JSchException
+```
+
+Opens a `direct-tcpip` channel pre-configured to forward to `host:port`. Connect the channel to establish the tunnel. Useful for HTTP proxying or as a jump host.
+
+```java
+Channel fwd = session.getStreamForwarder("internal-db", 5432);
+fwd.setInputStream(appInputStream);
+fwd.setOutputStream(appOutputStream);
+fwd.connect(3000);
+```

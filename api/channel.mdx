@@ -1,0 +1,380 @@
+---
+title: "Channel base class reference"
+description: "Complete API reference for the Channel abstract class — the foundation for shell, exec, SFTP, and TCP-tunnelling channels opened over an SSH session."
+---
+
+`Channel` is the abstract base class for every type of SSH channel in JSch. Concrete subclasses include `ChannelExec`, `ChannelShell`, `ChannelSftp`, `ChannelSubsystem`, `ChannelDirectTCPIP`, and `ChannelForwardedTCPIP`. You never instantiate `Channel` directly; instead you call `Session.openChannel(type)` and cast the result to the appropriate subclass.
+
+Each channel multiplexes over the parent `Session`'s single TCP connection using the SSH connection protocol (RFC 4254).
+
+---
+
+## Channel lifecycle
+
+Working with any channel type follows the same four-step pattern:
+
+```
+Session.openChannel(type)   →   configure   →   connect()   →   use   →   disconnect()
+```
+
+1. **Open** — `session.openChannel("exec")` allocates the channel and binds it to the session. The server has not been contacted yet.
+2. **Configure** — Set streams, commands, environment variables, or PTY options depending on channel type. Most configuration must be done *before* `connect()`.
+3. **Connect** — `channel.connect()` sends `SSH_MSG_CHANNEL_OPEN` to the server and waits for confirmation. Data can flow after this point.
+4. **Disconnect** — `channel.disconnect()` sends `SSH_MSG_CHANNEL_CLOSE` and releases resources. The parent session stays open.
+
+---
+
+## Connection
+
+### connect()
+
+```java
+public void connect() throws JSchException
+```
+
+Opens the channel on the server with no connection timeout. Equivalent to `connect(0)`.
+
+---
+
+### connect(int timeout)
+
+```java
+public void connect(int connectTimeout) throws JSchException
+```
+
+Opens the channel on the server. Waits up to `connectTimeout` milliseconds for the server's `SSH_MSG_CHANNEL_OPEN_CONFIRMATION`. A value of `0` means wait indefinitely (up to 20 seconds via internal retry).
+
+<ParamField path="connectTimeout" type="int" required>
+  Maximum wait time in milliseconds. `0` means no explicit deadline.
+</ParamField>
+
+Throws `JSchException` if the session is down, the server rejects the channel, or the timeout elapses.
+
+---
+
+### disconnect()
+
+```java
+public void disconnect()
+```
+
+Sends `SSH_MSG_CHANNEL_CLOSE` to the server, closes all associated streams, and deregisters the channel from the parent session. Safe to call multiple times or on an already-disconnected channel.
+
+---
+
+## State inspection
+
+### isConnected()
+
+```java
+public boolean isConnected()
+```
+
+Returns `true` if both the parent session and this channel are connected. Requires the session to remain active; returns `false` immediately if the session has been disconnected.
+
+---
+
+### isClosed()
+
+```java
+public boolean isClosed()
+```
+
+Returns `true` if an `SSH_MSG_CHANNEL_CLOSE` has been sent for this channel. A closed channel cannot be reused.
+
+---
+
+### isEOF()
+
+```java
+public boolean isEOF()
+```
+
+Returns `true` if the remote side has sent `SSH_MSG_CHANNEL_EOF`, signalling that no more data will arrive. The channel may still be open and writable in the other direction.
+
+---
+
+### getExitStatus()
+
+```java
+public int getExitStatus()
+```
+
+Returns the exit status reported by the remote command or shell. The value is `-1` until the server sends the exit-status request (after the remote process terminates). Most useful after reading all output from a `ChannelExec` channel.
+
+```java
+exec.disconnect();
+int rc = exec.getExitStatus(); // 0 = success
+```
+
+---
+
+### getId()
+
+```java
+public int getId()
+```
+
+Returns the local numeric channel identifier. Capped at `Integer.MAX_VALUE` for compatibility with older OpenSSH versions.
+
+---
+
+### getSession()
+
+```java
+public Session getSession() throws JSchException
+```
+
+Returns the `Session` this channel belongs to.
+
+Throws `JSchException` if the session reference has been cleared (i.e. the session was disconnected and garbage-collected).
+
+---
+
+## Input/output streams
+
+JSch provides two modes for channel I/O:
+
+- **Push mode** (`setInputStream` / `setOutputStream`) — you supply streams that the library reads from or writes to. Configure before `connect()`.
+- **Pull mode** (`getInputStream` / `getOutputStream`) — the library provides streams you read from or write to. Call *before* `connect()` to avoid a warning; the underlying pipe is set up before the channel opens.
+
+### setInputStream(InputStream in)
+
+```java
+public void setInputStream(InputStream in)
+```
+
+Provides the data source that will be sent to the remote side. The stream is closed by the channel when it reaches EOF unless the `dontclose` overload is used.
+
+<ParamField path="in" type="InputStream" required>
+  Data to send to the remote end.
+</ParamField>
+
+---
+
+### setInputStream(InputStream in, boolean dontclose)
+
+```java
+public void setInputStream(InputStream in, boolean dontclose)
+```
+
+Same as above. When `dontclose` is `true`, the stream is not closed when the channel disconnects.
+
+<ParamField path="in" type="InputStream" required>
+  Data source.
+</ParamField>
+<ParamField path="dontclose" type="boolean" required>
+  Pass `true` to leave the stream open after channel close.
+</ParamField>
+
+---
+
+### setOutputStream(OutputStream out)
+
+```java
+public void setOutputStream(OutputStream out)
+```
+
+Directs the channel's standard output to `out`. Data received from the remote side is written here. The stream is closed when the channel disconnects.
+
+<ParamField path="out" type="OutputStream" required>
+  Destination for standard channel output.
+</ParamField>
+
+---
+
+### setOutputStream(OutputStream out, boolean dontclose)
+
+```java
+public void setOutputStream(OutputStream out, boolean dontclose)
+```
+
+Same as above. When `dontclose` is `true`, the stream is not closed on channel disconnect.
+
+<ParamField path="out" type="OutputStream" required>
+  Destination for standard output.
+</ParamField>
+<ParamField path="dontclose" type="boolean" required>
+  Pass `true` to leave the stream open after channel close.
+</ParamField>
+
+---
+
+### getInputStream()
+
+```java
+public InputStream getInputStream() throws IOException
+```
+
+Returns an `InputStream` backed by a `PipedInputStream` that receives standard output from the remote side. Must be called **before** `connect()` to properly wire the pipe.
+
+**Returns** `InputStream` — readable after `connect()`.
+
+```java
+ChannelExec exec = (ChannelExec) session.openChannel("exec");
+exec.setCommand("uname -r");
+InputStream stdout = exec.getInputStream(); // call before connect()
+exec.connect();
+
+String result = new String(stdout.readAllBytes(), StandardCharsets.UTF_8).trim();
+exec.disconnect();
+```
+
+---
+
+### getOutputStream()
+
+```java
+public OutputStream getOutputStream() throws IOException
+```
+
+Returns an `OutputStream` that writes data to the remote side's standard input. Flushing or closing the stream sends buffered data immediately.
+
+**Returns** `OutputStream` — writable after `connect()`.
+
+```java
+ChannelShell shell = (ChannelShell) session.openChannel("shell");
+OutputStream stdin  = shell.getOutputStream();
+InputStream  stdout = shell.getInputStream();
+shell.connect();
+
+stdin.write("ls -la\n".getBytes(StandardCharsets.UTF_8));
+stdin.flush();
+```
+
+---
+
+### getExtInputStream()
+
+```java
+public InputStream getExtInputStream() throws IOException
+```
+
+Returns an `InputStream` for the channel's extended data stream (SSH data type 1, i.e. stderr). Available on `ChannelExec` to separately capture stderr output. Must be called before `connect()`.
+
+**Returns** `InputStream` — receives `SSH_MSG_CHANNEL_EXTENDED_DATA` payloads.
+
+```java
+ChannelExec exec = (ChannelExec) session.openChannel("exec");
+exec.setCommand("ls /nonexistent");
+InputStream stdout = exec.getInputStream();
+InputStream stderr = exec.getExtInputStream(); // capture stderr separately
+exec.connect();
+
+String err = new String(stderr.readAllBytes(), StandardCharsets.UTF_8);
+exec.disconnect();
+```
+
+---
+
+### setExtOutputStream(OutputStream out)
+
+```java
+public void setExtOutputStream(OutputStream out)
+```
+
+Directs extended (stderr) data to `out` in push mode.
+
+<ParamField path="out" type="OutputStream" required>
+  Destination for stderr data.
+</ParamField>
+
+---
+
+### setExtOutputStream(OutputStream out, boolean dontclose)
+
+```java
+public void setExtOutputStream(OutputStream out, boolean dontclose)
+```
+
+Same as above with the `dontclose` control.
+
+---
+
+## X11 forwarding
+
+### setXForwarding(boolean enable)
+
+```java
+public void setXForwarding(boolean enable)
+```
+
+Enables or disables X11 forwarding for this channel. When `true`, the channel requests X11 forwarding from the server on `connect()`. Subclasses (`ChannelShell`, `ChannelExec`) override this method to send the actual `x11-req` SSH request.
+
+<ParamField path="enable" type="boolean" required>
+  `true` to request X11 forwarding.
+</ParamField>
+
+---
+
+## Signal
+
+### sendSignal(String signal)
+
+```java
+public void sendSignal(String signal) throws Exception
+```
+
+Sends an SSH signal request to the remote process. Common signal names: `"TERM"`, `"KILL"`, `"HUP"`, `"INT"`.
+
+<ParamField path="signal" type="String" required>
+  Signal name as defined in RFC 4254 §6.9 (without the `SIG` prefix).
+</ParamField>
+
+```java
+exec.sendSignal("TERM");
+```
+
+---
+
+## Complete ChannelExec example
+
+The following example runs a remote command, captures stdout and stderr separately, and retrieves the exit status.
+
+```java
+JSch jsch = new JSch();
+jsch.setKnownHosts(System.getProperty("user.home") + "/.ssh/known_hosts");
+jsch.addIdentity(System.getProperty("user.home") + "/.ssh/id_ed25519");
+
+Session session = jsch.getSession("alice", "example.com", 22);
+session.connect(10_000);
+
+ChannelExec exec = (ChannelExec) session.openChannel("exec");
+exec.setCommand("find /var/log -name '*.log' -mtime -1");
+
+// Wire streams before connecting
+InputStream stdout = exec.getInputStream();
+InputStream stderr = exec.getExtInputStream();
+
+exec.connect(5_000);
+
+// Read stdout
+try (BufferedReader reader = new BufferedReader(
+        new InputStreamReader(stdout, StandardCharsets.UTF_8))) {
+    reader.lines().forEach(System.out::println);
+}
+
+// Read stderr (if any)
+byte[] errBytes = stderr.readAllBytes();
+if (errBytes.length > 0) {
+    System.err.println(new String(errBytes, StandardCharsets.UTF_8));
+}
+
+exec.disconnect();
+System.out.println("Exit status: " + exec.getExitStatus());
+
+session.disconnect();
+```
+
+---
+
+## Channel type summary
+
+| `openChannel` type | Subclass | Typical use |
+|---|---|---|
+| `"shell"` | `ChannelShell` | Interactive shell with PTY |
+| `"exec"` | `ChannelExec` | Run a single command |
+| `"sftp"` | `ChannelSftp` | File upload/download via SFTP |
+| `"subsystem"` | `ChannelSubsystem` | Custom SSH subsystems |
+| `"direct-tcpip"` | `ChannelDirectTCPIP` | Local → remote TCP tunnel |
+| `"forwarded-tcpip"` | `ChannelForwardedTCPIP"` | Remote → local TCP tunnel |

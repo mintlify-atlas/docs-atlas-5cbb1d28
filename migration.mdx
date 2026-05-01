@@ -1,0 +1,185 @@
+---
+title: "Migrate from com.jcraft:jsch to mwiede/jsch"
+description: "Replace the unmaintained com.jcraft:jsch with com.github.mwiede:jsch in Maven or Gradle, handle transitive dependencies, and adjust for algorithm changes."
+---
+
+Migrating from `com.jcraft:jsch` to `com.github.mwiede:jsch` is designed to be a single-line change for most projects. The internal package name (`com.jcraft.jsch`) is identical, so your imports and existing code continue to compile without modification. This page covers the dependency swap, transitive dependency handling, and the behavioral differences you need to know about.
+
+## Replace a direct dependency
+
+<Tabs>
+  <Tab title="Maven">
+    Replace the existing `com.jcraft:jsch` entry in your `pom.xml`:
+
+    ```xml pom.xml
+    <!-- Remove this -->
+    <dependency>
+      <groupId>com.jcraft</groupId>
+      <artifactId>jsch</artifactId>
+      <version>0.1.55</version>
+    </dependency>
+
+    <!-- Add this -->
+    <dependency>
+      <groupId>com.github.mwiede</groupId>
+      <artifactId>jsch</artifactId>
+      <version>2.28.0</version>
+    </dependency>
+    ```
+  </Tab>
+  <Tab title="Gradle">
+    Replace the existing dependency in your `build.gradle`:
+
+    ```groovy build.gradle
+    // Remove this
+    implementation 'com.jcraft:jsch:0.1.55'
+
+    // Add this
+    implementation 'com.github.mwiede:jsch:2.28.0'
+    ```
+
+    Or with the Kotlin DSL:
+
+    ```kotlin build.gradle.kts
+    // Remove this
+    // implementation("com.jcraft:jsch:0.1.55")
+
+    // Add this
+    implementation("com.github.mwiede:jsch:2.28.0")
+    ```
+  </Tab>
+</Tabs>
+
+After this change, make sure only one JSch JAR is on your classpath. Run `mvn dependency:tree` or `gradle dependencies` to verify.
+
+## Replace a transitive dependency
+
+If another library pulls in `com.jcraft:jsch` as a transitive dependency, you need to add `com.github.mwiede:jsch` explicitly and exclude the old one from the offending artifact.
+
+<Tabs>
+  <Tab title="Maven">
+    ```xml pom.xml
+    <dependency>
+      <groupId>com.github.mwiede</groupId>
+      <artifactId>jsch</artifactId>
+      <version>2.28.0</version>
+    </dependency>
+
+    <dependency>
+      <groupId>foo</groupId>
+      <artifactId>bar</artifactId>
+      <version>1.0.0</version>
+      <exclusions>
+        <exclusion>
+          <groupId>com.jcraft</groupId>
+          <artifactId>jsch</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+    ```
+  </Tab>
+  <Tab title="Gradle">
+    ```groovy build.gradle
+    implementation('com.github.mwiede:jsch:2.28.0')
+
+    implementation('foo:bar:1.0.0') {
+      exclude group: 'com.jcraft', module: 'jsch'
+    }
+    ```
+  </Tab>
+</Tabs>
+
+You can also exclude the `jsch.agentproxy` modules from any transitive dependency. The agent proxy functionality (`jsch.agentproxy.jsch`, `jsch.agentproxy.core`, `jsch.agentproxy.pageant`) was integrated directly into this fork as of release `0.1.66` — you no longer need those as separate dependencies.
+
+## Key behavioral differences
+
+This fork ships with more secure algorithm defaults than the original library. Most applications work without any code changes, but you may encounter issues if your SSH server is old or non-standard.
+
+### RSA/SHA1 is disabled by default
+
+<Warning>
+  As of version `0.2.0`, the `ssh-rsa` algorithm (RSA with SHA1) is **disabled by default**. This matches the behavior of OpenSSH 8.8+, which also disabled it because SHA1 is no longer considered secure. If your server only supports RSA/SHA1 and not the newer `rsa-sha2-256` or `rsa-sha2-512` algorithms, connections will fail until you re-enable it.
+</Warning>
+
+RSA keys themselves are not affected — they continue to work via `rsa-sha2-256` and `rsa-sha2-512` (defined in [RFC 8332](https://datatracker.ietf.org/doc/html/rfc8332)). Only the old SHA1-based signature algorithm is off by default.
+
+To re-enable `ssh-rsa`, you have several options:
+
+**Globally for all sessions (affects the entire JVM process):**
+
+```java
+JSch.setConfig(
+    "server_host_key",
+    JSch.getConfig("server_host_key") + ",ssh-rsa"
+);
+JSch.setConfig(
+    "PubkeyAcceptedAlgorithms",
+    JSch.getConfig("PubkeyAcceptedAlgorithms") + ",ssh-rsa"
+);
+```
+
+**Per-session (affects only the specific session):**
+
+```java
+session.setConfig(
+    "server_host_key",
+    session.getConfig("server_host_key") + ",ssh-rsa"
+);
+session.setConfig(
+    "PubkeyAcceptedAlgorithms",
+    session.getConfig("PubkeyAcceptedAlgorithms") + ",ssh-rsa"
+);
+```
+
+**Via an OpenSSH config file:**
+
+If you load an `OpenSSHConfig` instance, add the following to your `~/.ssh/config`:
+
+```text ~/.ssh/config
+Host legacy-server.example.com
+    HostKeyAlgorithms +ssh-rsa
+    PubkeyAcceptedAlgorithms +ssh-rsa
+```
+
+### Algorithm order has changed
+
+The order in which cipher, MAC, and key exchange algorithms are proposed during negotiation has been updated to match current OpenSSH preferences. In practice this is transparent, but if your server rejects a connection that previously worked, check the negotiation logs. You may need to adjust the algorithm lists:
+
+```java
+// Example: add an older cipher back into the negotiation list
+session.setConfig(
+    "cipher.s2c",
+    session.getConfig("cipher.s2c") + ",aes128-cbc"
+);
+```
+
+See [GitHub issues #37 and #40](https://github.com/mwiede/jsch/issues/37) for examples of servers that required this adjustment.
+
+## System properties for algorithm configuration
+
+Starting with version `0.1.65`, you can configure algorithm preferences at JVM startup using system properties instead of calling `JSch.setConfig()` in code. This is useful when you need to adjust defaults without modifying source code.
+
+| System property | Equivalent `JSch.setConfig()` key |
+|---|---|
+| `jsch.kex` | `kex` |
+| `jsch.server_host_key` | `server_host_key` |
+| `jsch.cipher` | `cipher.s2c` and `cipher.c2s` |
+| `jsch.mac` | `mac.s2c` and `mac.c2s` |
+| `jsch.compression` | `compression.s2c` and `compression.c2s` |
+| `jsch.client_pubkey` | `PubkeyAcceptedAlgorithms` |
+| `jsch.preferred_authentications` | `PreferredAuthentications` |
+| `jsch.fingerprint_hash` | `FingerprintHash` |
+| `jsch.max_auth_tries` | `MaxAuthTries` |
+| `jsch.dhgex_min` | `dhgex_min` |
+| `jsch.dhgex_max` | `dhgex_max` |
+| `jsch.dhgex_preferred` | `dhgex_preferred` |
+
+For example, to re-enable `ssh-rsa` at the JVM level without code changes:
+
+```bash
+java -Djsch.server_host_key="ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256,ssh-rsa" \
+     -Djsch.client_pubkey="ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256,ssh-rsa" \
+     -jar your-application.jar
+```
+
+For the full list of supported system properties, see the [system properties reference](/configuration/system-properties).

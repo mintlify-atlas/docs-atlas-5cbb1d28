@@ -1,0 +1,502 @@
+---
+title: "KeyPair class reference — SSH key generation and loading"
+description: "Generate, load, and serialize RSA, DSA, ECDSA, Ed25519, and Ed448 SSH key pairs with the KeyPair class in the mwiede/jsch library."
+---
+
+`KeyPair` is an abstract class that represents an SSH key pair — a private key paired with its corresponding public key. You use it to generate new keys, load existing keys from files or byte arrays, write keys in OpenSSH PEM or OpenSSH v1 format, and inspect key metadata. All concrete implementations (`KeyPairRSA`, `KeyPairDSA`, `KeyPairECDSA`, `KeyPairEd25519`, `KeyPairEd448`) are created through the static factory methods documented below.
+
+---
+
+## Key type constants
+
+| Constant | Value | Algorithm |
+|---|---|---|
+| `KeyPair.DSA` | `1` | DSA |
+| `KeyPair.RSA` | `2` | RSA |
+| `KeyPair.ECDSA` | `3` | ECDSA (NIST P-256 / P-384 / P-521) |
+| `KeyPair.ED25519` | `5` | Ed25519 (requires Java 15+ or Bouncy Castle) |
+| `KeyPair.ED448` | `6` | Ed448 (requires Java 15+ or Bouncy Castle) |
+| `KeyPair.ERROR` | `0` | Error sentinel — not a valid type |
+| `KeyPair.UNKNOWN` | `4` | Unknown type detected on load |
+
+Ed25519 and Ed448 keys require OpenSSH v1 format for storage (`writeOpenSSHv1PrivateKey`); the legacy PEM format does not support them.
+
+---
+
+## Static factory methods
+
+### genKeyPair(JSch jsch, int type)
+
+```java
+public static KeyPair genKeyPair(JSch jsch, int type) throws JSchException
+```
+
+Generates a new key pair of the given type using a default key size (1024 bits for RSA and DSA). Prefer the two-argument overload for RSA to specify a larger key size.
+
+<ParamField path="jsch" type="JSch" required>
+  The `JSch` instance that provides algorithm configuration.
+</ParamField>
+<ParamField path="type" type="int" required>
+  One of `KeyPair.RSA`, `KeyPair.DSA`, `KeyPair.ECDSA`, `KeyPair.ED25519`, or `KeyPair.ED448`.
+</ParamField>
+
+**Returns** a new `KeyPair` instance. **Throws** `JSchException` if the algorithm is unavailable.
+
+---
+
+### genKeyPair(JSch jsch, int type, int keySize)
+
+```java
+public static KeyPair genKeyPair(JSch jsch, int type, int key_size) throws JSchException
+```
+
+Generates a new key pair with an explicit key size.
+
+<ParamField path="jsch" type="JSch" required>
+  The `JSch` instance that provides algorithm configuration.
+</ParamField>
+<ParamField path="type" type="int" required>
+  Key type constant.
+</ParamField>
+<ParamField path="key_size" type="int" required>
+  Bit size of the generated key. For RSA use 2048 or 4096. For ECDSA use 256, 384, or 521. For Ed25519 and Ed448 this parameter is ignored (pass `0`).
+</ParamField>
+
+**Returns** a new `KeyPair` instance. **Throws** `JSchException` if the algorithm is unavailable or the key size is unsupported.
+
+---
+
+### load(JSch jsch, String prvkey)
+
+```java
+public static KeyPair load(JSch jsch, String prvkey) throws JSchException
+```
+
+Loads a private key from a file. If a file named `prvkey + ".pub"` exists in the same directory it is loaded automatically as the public key.
+
+<ParamField path="jsch" type="JSch" required>
+  The `JSch` instance.
+</ParamField>
+<ParamField path="prvkey" type="String" required>
+  Path to the private key file. Tilde expansion is supported.
+</ParamField>
+
+**Returns** a `KeyPair`. **Throws** `JSchException` on I/O or parse errors.
+
+---
+
+### load(JSch jsch, String prvfile, String pubfile)
+
+```java
+public static KeyPair load(JSch jsch, String prvfile, String pubfile) throws JSchException
+```
+
+Loads a private key and an explicit public key file.
+
+<ParamField path="jsch" type="JSch" required>
+  The `JSch` instance.
+</ParamField>
+<ParamField path="prvfile" type="String" required>
+  Path to the private key file.
+</ParamField>
+<ParamField path="pubfile" type="String" required>
+  Path to the public key file. Pass `null` to auto-detect.
+</ParamField>
+
+**Returns** a `KeyPair`. **Throws** `JSchException` on I/O or parse errors.
+
+---
+
+### load(JSch jsch, byte[] prvkey, byte[] pubkey)
+
+```java
+public static KeyPair load(JSch jsch, byte[] prvkey, byte[] pubkey) throws JSchException
+```
+
+Loads a key pair from in-memory byte arrays. Useful when keys are stored in a database or secret manager rather than on the filesystem.
+
+<ParamField path="jsch" type="JSch" required>
+  The `JSch` instance.
+</ParamField>
+<ParamField path="prvkey" type="byte[]" required>
+  Raw bytes of the private key (PEM or OpenSSH v1 format).
+</ParamField>
+<ParamField path="pubkey" type="byte[]">
+  Raw bytes of the public key. May be `null` if the public key is embedded in the private key file (OpenSSH v1 format always includes it).
+</ParamField>
+
+**Returns** a `KeyPair`. **Throws** `JSchException` on parse errors.
+
+---
+
+## Writing private keys
+
+### writePrivateKey(String name)
+
+```java
+public void writePrivateKey(String name) throws FileNotFoundException, IOException
+```
+
+Writes the unencrypted private key in OpenSSH PEM format to `name`.
+
+---
+
+### writePrivateKey(String name, byte[] passphrase)
+
+```java
+public void writePrivateKey(String name, byte[] passphrase)
+    throws FileNotFoundException, IOException
+```
+
+Writes the private key in OpenSSH PEM format, encrypted with the given passphrase using DES-EDE3-CBC. Pass `null` or an empty array for no encryption.
+
+<ParamField path="name" type="String" required>
+  Output file path.
+</ParamField>
+<ParamField path="passphrase" type="byte[]">
+  Passphrase bytes. `null` writes an unencrypted key.
+</ParamField>
+
+---
+
+### writePrivateKey(OutputStream out)
+
+```java
+public void writePrivateKey(OutputStream out)
+```
+
+Writes the unencrypted private key in OpenSSH PEM format to `out`. The stream is not closed.
+
+---
+
+### writePrivateKey(OutputStream out, byte[] passphrase)
+
+```java
+public void writePrivateKey(OutputStream out, byte[] passphrase)
+```
+
+Writes the encrypted private key in OpenSSH PEM format to `out`.
+
+<ParamField path="out" type="OutputStream" required>
+  Target output stream. Not closed after writing.
+</ParamField>
+<ParamField path="passphrase" type="byte[]">
+  Encryption passphrase, or `null` for plaintext.
+</ParamField>
+
+---
+
+## Writing OpenSSH v1 private keys
+
+OpenSSH v1 format (`-----BEGIN OPENSSH PRIVATE KEY-----`) is required for Ed25519 and Ed448, and is recommended for all new keys. The default cipher is `aes256-ctr` with 16 bcrypt KDF rounds.
+
+### writeOpenSSHv1PrivateKey(String name)
+
+```java
+public void writeOpenSSHv1PrivateKey(String name)
+    throws FileNotFoundException, IOException, JSchException
+```
+
+Writes an unencrypted OpenSSH v1 private key to `name`.
+
+---
+
+### writeOpenSSHv1PrivateKey(String name, byte[] passphrase)
+
+```java
+public void writeOpenSSHv1PrivateKey(String name, byte[] passphrase)
+    throws FileNotFoundException, IOException, JSchException
+```
+
+Writes an OpenSSH v1 private key encrypted with the default cipher (`aes256-ctr`) and 16 KDF rounds.
+
+---
+
+### writeOpenSSHv1PrivateKey(String name, byte[] passphrase, int rounds)
+
+```java
+public void writeOpenSSHv1PrivateKey(String name, byte[] passphrase, int rounds)
+    throws FileNotFoundException, IOException, JSchException
+```
+
+Writes an OpenSSH v1 private key with the default cipher and a custom number of bcrypt KDF rounds.
+
+<ParamField path="rounds" type="int" required>
+  Number of bcrypt KDF rounds. Higher values are slower to decrypt but more resistant to brute-force attacks. The library default is 16.
+</ParamField>
+
+---
+
+### writeOpenSSHv1PrivateKey(String name, byte[] passphrase, String cipher)
+
+```java
+public void writeOpenSSHv1PrivateKey(String name, byte[] passphrase, String cipher)
+    throws FileNotFoundException, IOException, JSchException
+```
+
+Writes an OpenSSH v1 private key with an explicit cipher name, such as `"aes256-ctr"` or `"aes256-gcm@openssh.com"`.
+
+<ParamField path="cipher" type="String">
+  OpenSSH cipher name. `null` falls back to `aes256-ctr`.
+</ParamField>
+
+---
+
+### writeOpenSSHv1PrivateKey(String name, byte[] passphrase, String cipher, int rounds)
+
+```java
+public void writeOpenSSHv1PrivateKey(String name, byte[] passphrase, String cipher, int rounds)
+    throws FileNotFoundException, IOException, JSchException
+```
+
+Full control over the OpenSSH v1 serialization — cipher, KDF rounds, and passphrase.
+
+---
+
+### writeOpenSSHv1PrivateKey(OutputStream out, byte[] passphrase)
+
+```java
+public void writeOpenSSHv1PrivateKey(OutputStream out, byte[] passphrase) throws JSchException
+```
+
+Stream-based variant with default cipher and rounds.
+
+---
+
+### writeOpenSSHv1PrivateKey(OutputStream out, byte[] passphrase, String cipher)
+
+```java
+public void writeOpenSSHv1PrivateKey(OutputStream out, byte[] passphrase, String cipher)
+    throws JSchException
+```
+
+Stream-based variant with an explicit cipher.
+
+---
+
+### writeOpenSSHv1PrivateKey(OutputStream out, byte[] passphrase, int rounds)
+
+```java
+public void writeOpenSSHv1PrivateKey(OutputStream out, byte[] passphrase, int rounds)
+    throws JSchException
+```
+
+Stream-based variant with a custom round count.
+
+---
+
+### writeOpenSSHv1PrivateKey(OutputStream out, byte[] passphrase, String cipher, int rounds)
+
+```java
+public void writeOpenSSHv1PrivateKey(OutputStream out, byte[] passphrase, String cipher, int rounds)
+    throws JSchException
+```
+
+Full-control stream-based variant.
+
+---
+
+## Writing public keys
+
+### writePublicKey(String name, String comment)
+
+```java
+public void writePublicKey(String name, String comment)
+    throws FileNotFoundException, IOException
+```
+
+Writes the public key in OpenSSH authorized-keys format (`<type> <base64> <comment>`) to `name`.
+
+<ParamField path="name" type="String" required>
+  Output file path (conventionally `<private-key-path>.pub`).
+</ParamField>
+<ParamField path="comment" type="String" required>
+  Comment appended to the public key line, e.g. `"user@host"`.
+</ParamField>
+
+---
+
+### writePublicKey(OutputStream out, String comment)
+
+```java
+public void writePublicKey(OutputStream out, String comment)
+```
+
+Stream-based variant. The stream is not closed after writing.
+
+---
+
+## Inspection methods
+
+### getPublicKeyBlob()
+
+```java
+public byte[] getPublicKeyBlob()
+```
+
+Returns the raw public key blob as used in the SSH wire protocol. Returns `null` if the public key has not been loaded or generated yet.
+
+---
+
+### getFingerPrint()
+
+```java
+public String getFingerPrint()
+```
+
+Returns the SHA-256 fingerprint of the public key in `SHA256:<base64>` format, matching the output of `ssh-keygen -l`. Returns `null` if the public key blob is not available.
+
+---
+
+### isEncrypted()
+
+```java
+public boolean isEncrypted()
+```
+
+Returns `true` if the private key material is still encrypted (i.e. a passphrase has not yet been supplied via `decrypt()`).
+
+---
+
+### getKeyType()
+
+```java
+public abstract int getKeyType()
+```
+
+Returns the key type constant (`KeyPair.RSA`, `KeyPair.DSA`, etc.).
+
+---
+
+### getKeySize()
+
+```java
+public abstract int getKeySize()
+```
+
+Returns the key size in bits — for example 4096 for RSA-4096 or 256 for ECDSA P-256.
+
+---
+
+### getKeyTypeString()
+
+```java
+public String getKeyTypeString()
+```
+
+Returns the SSH algorithm name string, e.g. `"ssh-rsa"`, `"ssh-ed25519"`, `"ecdsa-sha2-nistp256"`.
+
+---
+
+### getPublicKeyComment()
+
+```java
+public String getPublicKeyComment()
+```
+
+Returns the comment embedded in the key file, or `"no comment"` if none was set.
+
+---
+
+### setPublicKeyComment(String comment)
+
+```java
+public void setPublicKeyComment(String comment)
+```
+
+Sets the comment stored in the key pair. This comment is written to the public key file by `writePublicKey`.
+
+---
+
+## Decryption
+
+### decrypt(byte[] passphrase)
+
+```java
+public boolean decrypt(byte[] _passphrase)
+```
+
+Decrypts the private key in place using `_passphrase`. Returns `true` if the key is now decrypted (either because the passphrase was correct or the key was never encrypted). Returns `false` if the passphrase was wrong. After successful decryption `isEncrypted()` returns `false`.
+
+<ParamField path="_passphrase" type="byte[]" required>
+  Passphrase bytes. Pass `null` only if the key is not encrypted.
+</ParamField>
+
+---
+
+## dispose()
+
+```java
+public void dispose()
+```
+
+Clears sensitive key material from memory. Call this when you are done with the `KeyPair` instance to reduce the window during which the private key bytes are reachable in the JVM heap.
+
+---
+
+## Examples
+
+### Generating an Ed25519 key (OpenSSH v1 format)
+
+```java
+JSch jsch = new JSch();
+
+KeyPair kpair = KeyPair.genKeyPair(jsch, KeyPair.ED25519);
+kpair.writeOpenSSHv1PrivateKey("/home/user/.ssh/id_ed25519",
+    "s3cr3t".getBytes());
+kpair.writePublicKey("/home/user/.ssh/id_ed25519.pub", "user@example.com");
+System.out.println("Fingerprint: " + kpair.getFingerPrint());
+kpair.dispose();
+```
+
+### Generating an RSA-4096 key (PEM format)
+
+```java
+JSch jsch = new JSch();
+
+KeyPair kpair = KeyPair.genKeyPair(jsch, KeyPair.RSA, 4096);
+kpair.writePrivateKey("/home/user/.ssh/id_rsa", "s3cr3t".getBytes());
+kpair.writePublicKey("/home/user/.ssh/id_rsa.pub", "user@example.com");
+System.out.println("Fingerprint: " + kpair.getFingerPrint());
+kpair.dispose();
+```
+
+### Generating an ECDSA P-521 key
+
+```java
+JSch jsch = new JSch();
+
+KeyPair kpair = KeyPair.genKeyPair(jsch, KeyPair.ECDSA, 521);
+kpair.writeOpenSSHv1PrivateKey("/home/user/.ssh/id_ecdsa521",
+    "s3cr3t".getBytes(), "aes256-gcm@openssh.com", 32);
+kpair.writePublicKey("/home/user/.ssh/id_ecdsa521.pub", "user@example.com");
+kpair.dispose();
+```
+
+### Changing a passphrase
+
+```java
+JSch jsch = new JSch();
+
+KeyPair kpair = KeyPair.load(jsch, "/home/user/.ssh/id_rsa");
+if (kpair.isEncrypted()) {
+    if (!kpair.decrypt("old-passphrase".getBytes())) {
+        throw new IllegalStateException("Wrong passphrase");
+    }
+}
+kpair.writePrivateKey("/home/user/.ssh/id_rsa", "new-passphrase".getBytes());
+kpair.dispose();
+```
+
+### Loading a key from bytes
+
+```java
+byte[] privateKeyBytes = /* read from secret manager */;
+byte[] publicKeyBytes  = /* read from database */;
+
+KeyPair kpair = KeyPair.load(jsch, privateKeyBytes, publicKeyBytes);
+System.out.println("Type:        " + kpair.getKeyTypeString());
+System.out.println("Size:        " + kpair.getKeySize());
+System.out.println("Fingerprint: " + kpair.getFingerPrint());
+kpair.dispose();
+```

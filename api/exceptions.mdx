@@ -1,0 +1,511 @@
+---
+title: "JSch exception hierarchy and error handling reference"
+description: "Complete reference for every JSch exception class — hierarchy, fields, accessor methods, when each is thrown, and catch block examples."
+---
+
+All exceptions thrown by JSch extend `JSchException`, which itself extends `java.lang.Exception`. Most are checked exceptions that must be declared or caught. The hierarchy branches into host-key exceptions (`JSchHostKeyException` and its subclasses) and standalone exceptions for authentication, algorithm negotiation, proxy failures, and disconnect events.
+
+The diagram below shows the full hierarchy:
+
+```
+java.lang.Exception
+└── JSchException
+    ├── JSchAlgoNegoFailException
+    ├── JSchAuthCancelException          (package-private)
+    ├── JSchHostKeyException             (abstract)
+    │   ├── JSchChangedHostKeyException
+    │   ├── JSchInvalidHostCertificateException
+    │   ├── JSchRevokedHostKeyException
+    │   ├── JSchUnknownCAKeyException
+    │   ├── JSchUnknownHostKeyException
+    │   └── JSchUnknownPublicKeyAlgorithmException
+    ├── JSchPartialAuthException         (package-private)
+    ├── JSchProxyException
+    ├── JSchSessionDisconnectException
+    └── JSchStrictKexException
+```
+
+---
+
+<AccordionGroup>
+
+<Accordion title="JSchException — base class">
+
+`com.jcraft.jsch.JSchException extends Exception`
+
+The root of the JSch exception hierarchy. Thrown directly for general SSH errors such as connection failures, session configuration problems, and I/O errors during key loading.
+
+**Constructors:**
+
+```java
+public JSchException()
+public JSchException(String message)
+public JSchException(String message, Throwable cause)
+```
+
+The third constructor wraps a lower-level exception (e.g. `IOException`, `GeneralSecurityException`) as the cause.
+
+**When thrown:**
+- `Session.connect()` cannot establish a TCP connection.
+- Algorithm configuration references a class that is not on the classpath.
+- `KeyPair.load()` encounters a malformed or unsupported key file.
+
+**Example:**
+
+```java
+JSch jsch = new JSch();
+Session session = jsch.getSession("user", "host");
+try {
+    session.connect(5000);
+} catch (JSchException e) {
+    System.err.println("SSH error: " + e.getMessage());
+    if (e.getCause() != null) {
+        e.getCause().printStackTrace();
+    }
+}
+```
+
+</Accordion>
+
+<Accordion title="JSchAlgoNegoFailException — algorithm negotiation failure">
+
+`com.jcraft.jsch.JSchAlgoNegoFailException extends JSchException`
+
+Thrown when the client and server cannot agree on an algorithm during the SSH key exchange. Carries the name of the failed algorithm category, the client's proposal, and the server's proposal.
+
+**Fields:**
+
+| Field | Type | Description |
+|---|---|---|
+| `algorithmName` | `String` | Category of the algorithm that failed (see table below). |
+| `jschProposal` | `String` | Comma-separated list offered by JSch. |
+| `serverProposal` | `String` | Comma-separated list offered by the server. |
+
+**Algorithm categories (`getAlgorithmName()`):**
+
+| Value | Negotiation stage |
+|---|---|
+| `"kex"` | Key exchange algorithm |
+| `"server_host_key"` | Server host key algorithm |
+| `"cipher.c2s"` | Encryption algorithm, client-to-server |
+| `"cipher.s2c"` | Encryption algorithm, server-to-client |
+| `"mac.c2s"` | MAC algorithm, client-to-server |
+| `"mac.s2c"` | MAC algorithm, server-to-client |
+| `"compression.c2s"` | Compression, client-to-server |
+| `"compression.s2c"` | Compression, server-to-client |
+
+**Accessor methods:**
+
+```java
+public String getAlgorithmName()   // which algorithm category failed
+public String getJSchProposal()    // JSch's comma-separated algorithm list
+public String getServerProposal()  // server's comma-separated algorithm list
+```
+
+**When thrown:** During `Session.connect()`, immediately after the server sends its algorithm list and no intersection is found for one of the categories.
+
+**Example:**
+
+```java
+try {
+    session.connect();
+} catch (JSchAlgoNegoFailException e) {
+    System.err.println("Algorithm negotiation failed for: " + e.getAlgorithmName());
+    System.err.println("JSch offered:   " + e.getJSchProposal());
+    System.err.println("Server offered: " + e.getServerProposal());
+    // Fix: add the missing algorithm to JSch config, e.g.:
+    // session.setConfig("kex", session.getConfig("kex") + ",diffie-hellman-group14-sha1");
+}
+```
+
+</Accordion>
+
+<Accordion title="JSchAuthCancelException — authentication cancelled">
+
+`com.jcraft.jsch.JSchAuthCancelException extends JSchException` (package-private)
+
+Thrown when the server sends an `SSH_MSG_USERAUTH_FAILURE` with the `partial success` flag false and no remaining methods, effectively cancelling the authentication exchange for the current method.
+
+**Fields:**
+
+| Field | Type | Description |
+|---|---|---|
+| `method` | `String` | The authentication method that was cancelled (e.g. `"publickey"`, `"password"`). |
+
+**Accessor methods:**
+
+```java
+public String getMethod()
+```
+
+**When thrown:** Internally during `Session.connect()` authentication. Normally caught by JSch and re-thrown as a plain `JSchException` with a descriptive message, but can surface in custom `UserAuth` implementations.
+
+**Example:**
+
+```java
+try {
+    session.connect();
+} catch (JSchException e) {
+    if (e.getCause() instanceof JSchAuthCancelException) {
+        JSchAuthCancelException ace = (JSchAuthCancelException) e.getCause();
+        System.err.println("Auth cancelled for method: " + ace.getMethod());
+    }
+}
+```
+
+</Accordion>
+
+<Accordion title="JSchHostKeyException — abstract base for host key errors">
+
+`com.jcraft.jsch.JSchHostKeyException extends JSchException` (abstract)
+
+Abstract base class for all exceptions related to server host key verification. You should not catch `JSchHostKeyException` directly in most cases; catch the specific subclass instead so that different failure modes (unknown key vs. changed key vs. revoked key) can be handled appropriately.
+
+**Constructors:**
+
+```java
+JSchHostKeyException()
+JSchHostKeyException(String message)
+```
+
+(Package-private constructors; not instantiated directly by user code.)
+
+**When thrown:** Never thrown directly. See the subclasses below.
+
+</Accordion>
+
+<Accordion title="JSchUnknownHostKeyException — first connection to a host">
+
+`com.jcraft.jsch.JSchUnknownHostKeyException extends JSchHostKeyException`
+
+Thrown when the server presents a key that has no entry in the `HostKeyRepository` and `StrictHostKeyChecking` is set to `"yes"` or the user declined to accept it.
+
+**When thrown:** During `Session.connect()` host key verification when `check()` returns `NOT_INCLUDED` and the policy does not allow automatic acceptance.
+
+**Example:**
+
+```java
+session.setConfig("StrictHostKeyChecking", "yes");
+try {
+    session.connect();
+} catch (JSchUnknownHostKeyException e) {
+    System.err.println("Host key not in known_hosts: " + e.getMessage());
+    // To resolve: add the host key to known_hosts before connecting, or
+    // use StrictHostKeyChecking=accept-new for the first connection.
+}
+```
+
+</Accordion>
+
+<Accordion title="JSchChangedHostKeyException — host key has changed">
+
+`com.jcraft.jsch.JSchChangedHostKeyException extends JSchHostKeyException`
+
+Thrown when the server presents a key for a host that is already in the `HostKeyRepository` but with a different key. This is a security-critical event that may indicate a man-in-the-middle attack or a legitimate server re-key.
+
+**When thrown:** During `Session.connect()` when `check()` returns `CHANGED`. Thrown regardless of the `StrictHostKeyChecking` setting — a changed key is always an error.
+
+**Example:**
+
+```java
+try {
+    session.connect();
+} catch (JSchChangedHostKeyException e) {
+    System.err.println("WARNING: Host key has changed! " + e.getMessage());
+    System.err.println("If the server was legitimately re-keyed, remove the old entry:");
+    System.err.println("  ssh-keygen -R <hostname>");
+    // Do NOT silently accept changed keys in production code.
+}
+```
+
+</Accordion>
+
+<Accordion title="JSchRevokedHostKeyException — revoked host key">
+
+`com.jcraft.jsch.JSchRevokedHostKeyException extends JSchHostKeyException`
+
+Thrown when the server's host key matches an entry marked with the `@revoked` marker in the known-hosts file. Revoked keys must never be trusted.
+
+**When thrown:** During `Session.connect()` host key verification when the matched known-hosts entry carries the `@revoked` marker.
+
+**Example:**
+
+```java
+try {
+    session.connect();
+} catch (JSchRevokedHostKeyException e) {
+    System.err.println("Host key is revoked: " + e.getMessage());
+    // This host must not be connected to until its key situation is resolved.
+}
+```
+
+</Accordion>
+
+<Accordion title="JSchInvalidHostCertificateException — certificate validation failed">
+
+`com.jcraft.jsch.JSchInvalidHostCertificateException extends JSchHostKeyException`
+
+Thrown when JSch validates a host certificate (a key signed by a CA) and the certificate fails validation — for example because it has expired, the hostname does not match, or its signature is invalid.
+
+**When thrown:** During `Session.connect()` when the server presents a host certificate that fails cryptographic or policy validation.
+
+**Example:**
+
+```java
+try {
+    session.connect();
+} catch (JSchInvalidHostCertificateException e) {
+    System.err.println("Host certificate invalid: " + e.getMessage());
+}
+```
+
+</Accordion>
+
+<Accordion title="JSchUnknownCAKeyException — CA key not trusted">
+
+`com.jcraft.jsch.JSchUnknownCAKeyException extends JSchHostKeyException`
+
+Thrown when the server presents a certificate signed by a CA whose public key is not listed in the `HostKeyRepository` with the `@cert-authority` marker.
+
+**When thrown:** During `Session.connect()` when a host certificate is offered but the signing CA is not in the trusted CA list.
+
+**Example:**
+
+```java
+try {
+    session.connect();
+} catch (JSchUnknownCAKeyException e) {
+    System.err.println("CA key not trusted: " + e.getMessage());
+    // To fix: add the CA's public key to known_hosts with @cert-authority:
+    // @cert-authority *.example.com ssh-ed25519 AAAA...
+}
+```
+
+</Accordion>
+
+<Accordion title="JSchUnknownPublicKeyAlgorithmException — unknown algorithm">
+
+`com.jcraft.jsch.JSchUnknownPublicKeyAlgorithmException extends JSchHostKeyException`
+
+Thrown when the server's host key uses a public key algorithm that JSch does not recognise.
+
+**When thrown:** During `Session.connect()` host key verification when the algorithm name in the key blob is not registered in the JSch configuration.
+
+**Example:**
+
+```java
+try {
+    session.connect();
+} catch (JSchUnknownPublicKeyAlgorithmException e) {
+    System.err.println("Unrecognised host key algorithm: " + e.getMessage());
+}
+```
+
+</Accordion>
+
+<Accordion title="JSchPartialAuthException — partial authentication success">
+
+`com.jcraft.jsch.JSchPartialAuthException extends JSchException` (package-private)
+
+Thrown when the server accepts one authentication method but requires additional methods before granting access (RFC 4252 §5.1 partial success). `getMethods()` returns the comma-separated list of methods still required.
+
+**Fields:**
+
+| Field | Type | Description |
+|---|---|---|
+| `methods` | `String` | Comma-separated list of still-required authentication methods. |
+
+**Accessor methods:**
+
+```java
+public String getMethods()
+```
+
+**When thrown:** Internally during multi-factor SSH authentication. JSch re-attempts authentication with the remaining methods automatically, but the exception can surface in custom authentication flows.
+
+**Example:**
+
+```java
+try {
+    session.connect();
+} catch (JSchException e) {
+    // JSchPartialAuthException is package-private; check the message pattern
+    if (e.getMessage() != null && e.getMessage().contains(",")) {
+        System.err.println("Partial auth — remaining methods: " + e.getMessage());
+    }
+}
+```
+
+</Accordion>
+
+<Accordion title="JSchProxyException — proxy connection failure">
+
+`com.jcraft.jsch.JSchProxyException extends JSchException`
+
+Thrown when the proxy (`ProxyHTTP`, `ProxySOCKS4`, or `ProxySOCKS5`) cannot establish a tunnel to the target SSH server.
+
+**Constructors:**
+
+```java
+public JSchProxyException(String message)
+public JSchProxyException(String message, Throwable cause)
+```
+
+**When thrown:** During `Session.connect()` when JSch attempts to route through a proxy and the proxy rejects the connection or the TCP connection to the proxy itself fails.
+
+**Example:**
+
+```java
+session.setProxy(new ProxyHTTP("proxy.corp.example.com", 8080));
+try {
+    session.connect();
+} catch (JSchProxyException e) {
+    System.err.println("Proxy error: " + e.getMessage());
+    if (e.getCause() != null) {
+        System.err.println("Caused by: " + e.getCause());
+    }
+}
+```
+
+</Accordion>
+
+<Accordion title="JSchSessionDisconnectException — SSH_MSG_DISCONNECT received">
+
+`com.jcraft.jsch.JSchSessionDisconnectException extends JSchException`
+
+Thrown when the server sends an `SSH_MSG_DISCONNECT` packet (RFC 4253 §11.1), which carries a numeric reason code, a human-readable description, and a language tag.
+
+**Fields:**
+
+| Field | Type | Description |
+|---|---|---|
+| `reasonCode` | `int` | RFC 4250 §4.2.2 disconnect reason code. |
+| `description` | `String` | Human-readable description from the server. |
+| `languageTag` | `String` | BCP 47 language tag for the description. |
+
+**Accessor methods:**
+
+```java
+public int    getReasonCode()    // e.g. 11 = SSH_DISCONNECT_BY_APPLICATION
+public String getDescription()  // server-supplied reason text
+public String getLanguageTag()  // e.g. "en"
+```
+
+**Common reason codes (RFC 4250 §4.2.2):**
+
+| Code | Name |
+|---|---|
+| 1 | `SSH_DISCONNECT_HOST_NOT_ALLOWED_TO_CONNECT` |
+| 2 | `SSH_DISCONNECT_PROTOCOL_ERROR` |
+| 3 | `SSH_DISCONNECT_KEY_EXCHANGE_FAILED` |
+| 11 | `SSH_DISCONNECT_BY_APPLICATION` |
+| 14 | `SSH_DISCONNECT_ILLEGAL_USER_NAME` |
+
+**When thrown:** Whenever the server closes the connection by sending `SSH_MSG_DISCONNECT` — e.g. an idle timeout, an authentication policy violation, or a graceful server shutdown.
+
+**Example:**
+
+```java
+try {
+    session.connect();
+    // ... use session ...
+} catch (JSchSessionDisconnectException e) {
+    System.err.printf("Server disconnected (code %d): %s%n",
+        e.getReasonCode(), e.getDescription());
+}
+```
+
+</Accordion>
+
+<Accordion title="JSchStrictKexException — strict KEX violation">
+
+`com.jcraft.jsch.JSchStrictKexException extends JSchException`
+
+Thrown when the server violates the strict key exchange extension (`kex-strict-s-v00@openssh.com`) introduced to mitigate the Terrapin attack (CVE-2023-48795). The strict KEX extension requires that no extra packets are sent between the `SSH_MSG_NEWKEYS` exchange and the start of the encrypted session.
+
+**When thrown:** During `Session.connect()` if strict KEX was negotiated and the server sends an unexpected packet sequence during key exchange.
+
+**Example:**
+
+```java
+try {
+    session.connect();
+} catch (JSchStrictKexException e) {
+    System.err.println("Strict KEX violation: " + e.getMessage());
+    // The server is likely non-compliant with the Terrapin fix.
+    // Do not disable strict KEX as a workaround unless the server is trusted.
+}
+```
+
+</Accordion>
+
+</AccordionGroup>
+
+---
+
+## Comprehensive exception handling example
+
+The following pattern catches each exception type in the order from most specific to most general, providing precise diagnostic output.
+
+```java
+import com.jcraft.jsch.*;
+
+public class RobustConnect {
+
+    public static void connect(JSch jsch, String user, String host) {
+        Session session = null;
+        try {
+            session = jsch.getSession(user, host);
+            session.setConfig("StrictHostKeyChecking", "ask");
+            session.connect(10_000);
+
+        } catch (JSchUnknownHostKeyException e) {
+            System.err.println("Unknown host key — add host to known_hosts first.");
+            System.err.println(e.getMessage());
+
+        } catch (JSchChangedHostKeyException e) {
+            System.err.println("SECURITY ALERT: Host key has changed for " + host);
+            System.err.println(e.getMessage());
+
+        } catch (JSchRevokedHostKeyException e) {
+            System.err.println("Host key is revoked — connection refused.");
+
+        } catch (JSchInvalidHostCertificateException e) {
+            System.err.println("Host certificate is invalid: " + e.getMessage());
+
+        } catch (JSchUnknownCAKeyException e) {
+            System.err.println("CA key not in trusted list: " + e.getMessage());
+
+        } catch (JSchUnknownPublicKeyAlgorithmException e) {
+            System.err.println("Unsupported host key algorithm: " + e.getMessage());
+
+        } catch (JSchAlgoNegoFailException e) {
+            System.err.printf(
+                "Algorithm negotiation failed [%s]%n  client: %s%n  server: %s%n",
+                e.getAlgorithmName(), e.getJSchProposal(), e.getServerProposal());
+
+        } catch (JSchProxyException e) {
+            System.err.println("Proxy error: " + e.getMessage());
+            if (e.getCause() != null) e.getCause().printStackTrace();
+
+        } catch (JSchSessionDisconnectException e) {
+            System.err.printf("Server disconnected (code %d): %s%n",
+                e.getReasonCode(), e.getDescription());
+
+        } catch (JSchStrictKexException e) {
+            System.err.println("Strict KEX protocol violation: " + e.getMessage());
+
+        } catch (JSchException e) {
+            // Catch-all for JSchAuthCancelException, JSchPartialAuthException,
+            // and any other JSchException subclass.
+            System.err.println("SSH error: " + e.getMessage());
+            if (e.getCause() != null) e.getCause().printStackTrace();
+
+        } finally {
+            if (session != null && session.isConnected()) {
+                session.disconnect();
+            }
+        }
+    }
+}
+```

@@ -1,0 +1,72 @@
+---
+title: "JSch: maintained SSH2 library for Java"
+description: "An actively maintained fork of com.jcraft:jsch with OpenSSH 8.8+ compatibility, modern algorithm support, and a multi-release JAR. No code changes needed."
+---
+
+JSch is a pure Java implementation of SSH2. This fork — published as `com.github.mwiede:jsch` — picks up where the original `com.jcraft:jsch` stopped, adding the algorithm support required by modern SSH servers while keeping the same public API. You change one line in your build file and everything works.
+
+<Note>
+  The original `com.jcraft:jsch` project on SourceForge is no longer maintained. It has not been updated to support the `rsa-sha2-256` and `rsa-sha2-512` algorithms required by OpenSSH 8.8 and later, which means connections to modern servers silently fail or require server-side workarounds. This fork exists to solve that problem.
+</Note>
+
+## Why use this fork?
+
+OpenSSH [disabled RSA/SHA1 (`ssh-rsa`) by default in release 8.8](https://www.openssh.com/txt/release-8.8). Any Java application using the original library against a default-configured OpenSSH 8.8+ server will fail to authenticate with RSA keys. This fork adds `rsa-sha2-256` and `rsa-sha2-512` support (defined by [RFC 8332](https://datatracker.ietf.org/doc/html/rfc8332)) and aligns its default algorithm preferences with current OpenSSH behavior.
+
+## Key features
+
+<CardGroup cols={2}>
+  <Card title="OpenSSH 8.8+ compatible" icon="circle-check">
+    Supports `rsa-sha2-256` and `rsa-sha2-512` for host key verification and public-key authentication, so connections to modern servers work out of the box.
+  </Card>
+  <Card title="Multi-Release JAR" icon="layer-group">
+    Requires Java 8 as a minimum. Ed25519 and Ed448 keys are available on Java 15+, curve25519/curve448 key exchange on Java 11+, and `chacha20-poly1305` with Bouncy Castle. Newer algorithms are enabled automatically when a higher JVM is detected.
+  </Card>
+  <Card title="OpenSSH certificates" icon="certificate">
+    Full support for OpenSSH certificate-based host and user authentication, introduced in version 2.28.0.
+  </Card>
+  <Card title="Post-quantum key exchange" icon="atom">
+    ML-KEM (NIST FIPS 203) and `sntrup761` hybrid key exchange algorithms for forward-secrecy against future quantum attacks.
+  </Card>
+  <Card title="Agent integration built in" icon="shield">
+    ssh-agent on Linux/macOS, Pageant on Windows, and the Windows OpenSSH agent are all supported. The `jsch.agentproxy` modules are integrated — no separate dependency needed.
+  </Card>
+  <Card title="Security hardened" icon="lock">
+    Addresses CVE-2023-48795 (Terrapin attack) via strict key exchange. SHA1-based algorithms are disabled by default, matching current OpenSSH defaults.
+  </Card>
+</CardGroup>
+
+## Maven Central coordinates
+
+Add the following dependency to your build. The `groupId` and `artifactId` differ from the original library, which is intentional — it lets you add this fork while excluding the old one as a transitive dependency.
+
+```xml pom.xml
+<dependency>
+  <groupId>com.github.mwiede</groupId>
+  <artifactId>jsch</artifactId>
+  <version>2.28.0</version>
+</dependency>
+```
+
+```groovy build.gradle
+implementation 'com.github.mwiede:jsch:2.28.0'
+```
+
+If you are replacing `com.jcraft:jsch` in an existing project, see the migration guide for step-by-step instructions including how to handle transitive dependencies.
+
+## Where to go next
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Connect to an SSH server and run a remote command in minutes.
+  </Card>
+  <Card title="Migration guide" icon="arrow-right-arrow-left" href="/migration">
+    Replace com.jcraft:jsch with a single dependency change.
+  </Card>
+  <Card title="Authentication" icon="key" href="/guides/authentication">
+    Password, public key, keyboard-interactive, and agent-based auth.
+  </Card>
+  <Card title="API reference" icon="code" href="/api/jsch">
+    Full reference for JSch, Session, Channel, and all public classes.
+  </Card>
+</CardGroup>

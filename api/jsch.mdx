@@ -1,0 +1,518 @@
+---
+title: "JSch class reference"
+description: "API reference for the JSch class — the entry point for sessions, identity management, known-hosts verification, and global algorithm configuration."
+---
+
+The `JSch` class is the top-level entry point for the mwiede/jsch library. You instantiate it once, configure identities and known-hosts verification, then call `getSession()` to obtain a `Session` object for each SSH connection. Static methods on `JSch` control global defaults that apply to all instances unless overridden at the session level.
+
+## Constants
+
+### VERSION
+
+```java
+public static final String VERSION
+```
+
+The library version string (e.g. `"2.28.0"`). Resolved at compile time from `Version.getVersion()`.
+
+```java
+System.out.println(JSch.VERSION); // "2.28.0"
+```
+
+---
+
+## Session factory
+
+### getSession(String host)
+
+```java
+public Session getSession(String host) throws JSchException
+```
+
+Creates a `Session` targeting `host` on port 22. The username is read from a `ConfigRepository` if one is set, otherwise falls back to the `user.name` system property.
+
+<ParamField path="host" type="String" required>
+  Hostname or IP address of the SSH server. Must not be `null`.
+</ParamField>
+
+**Returns** `Session` — not yet connected.
+
+---
+
+### getSession(String username, String host)
+
+```java
+public Session getSession(String username, String host) throws JSchException
+```
+
+Creates a `Session` for `username@host` on port 22. The TCP connection is not established until `Session.connect()` is called.
+
+<ParamField path="username" type="String" required>
+  SSH username.
+</ParamField>
+<ParamField path="host" type="String" required>
+  Hostname or IP address. Must not be `null`.
+</ParamField>
+
+**Returns** `Session` — not yet connected.
+
+---
+
+### getSession(String username, String host, int port)
+
+```java
+public Session getSession(String username, String host, int port) throws JSchException
+```
+
+Creates a `Session` for `username@host:port`. This is the most explicit overload and the one called internally by the two-argument variant.
+
+<ParamField path="username" type="String" required>
+  SSH username.
+</ParamField>
+<ParamField path="host" type="String" required>
+  Hostname or IP address. Must not be `null`.
+</ParamField>
+<ParamField path="port" type="int" required>
+  TCP port number (typically 22).
+</ParamField>
+
+**Returns** `Session` — not yet connected.
+
+```java
+JSch jsch = new JSch();
+jsch.setKnownHosts("/home/user/.ssh/known_hosts");
+jsch.addIdentity("/home/user/.ssh/id_ed25519");
+
+Session session = jsch.getSession("alice", "example.com", 22);
+session.connect(5000);
+```
+
+---
+
+## Identity management
+
+Identities are private keys used during public-key authentication. They are stored in the active `IdentityRepository`.
+
+### addIdentity(String prvkey)
+
+```java
+public void addIdentity(String prvkey) throws JSchException
+```
+
+Loads an unencrypted private key from a file path and registers it in the identity repository.
+
+<ParamField path="prvkey" type="String" required>
+  Filesystem path to the private key file (e.g. `~/.ssh/id_ed25519`).
+</ParamField>
+
+---
+
+### addIdentity(String prvkey, byte[] passphrase)
+
+```java
+public void addIdentity(String prvkey, byte[] passphrase) throws JSchException
+```
+
+Loads a private key from a file, decrypts it with `passphrase` immediately, and registers the decrypted key. The passphrase byte array is zeroed after use.
+
+<ParamField path="prvkey" type="String" required>
+  Filesystem path to the private key file.
+</ParamField>
+<ParamField path="passphrase" type="byte[]">
+  Passphrase bytes. Pass `null` for an unencrypted key.
+</ParamField>
+
+```java
+byte[] passphrase = "s3cr3t".getBytes(StandardCharsets.UTF_8);
+jsch.addIdentity("/home/user/.ssh/id_rsa", passphrase);
+Arrays.fill(passphrase, (byte) 0); // clear after use
+```
+
+---
+
+### addIdentity(String prvkey, String passphrase)
+
+```java
+@Deprecated
+public void addIdentity(String prvkey, String passphrase) throws JSchException
+```
+
+String-passphrase variant. Deprecated — use `addIdentity(String, byte[])` instead to avoid leaving passphrases in heap strings.
+
+---
+
+### addIdentity(String prvkey, String pubkey, byte[] passphrase)
+
+```java
+public void addIdentity(String prvkey, String pubkey, byte[] passphrase) throws JSchException
+```
+
+Loads a private key together with an explicit public key file. If `pubkey` points to an OpenSSH certificate (`-cert.pub`), a certificate-aware identity is created automatically. If `pubkey` is `null`, the library checks for a file named `<prvkey>-cert.pub` and uses it when present.
+
+<ParamField path="prvkey" type="String" required>
+  Path to the private key file.
+</ParamField>
+<ParamField path="pubkey" type="String">
+  Path to the public key or certificate file. May be `null`.
+</ParamField>
+<ParamField path="passphrase" type="byte[]">
+  Passphrase bytes, or `null` for unencrypted keys.
+</ParamField>
+
+```java
+// Load key with accompanying OpenSSH certificate
+jsch.addIdentity(
+    "/home/user/.ssh/id_ed25519",
+    "/home/user/.ssh/id_ed25519-cert.pub",
+    null
+);
+```
+
+---
+
+### addIdentity(String name, byte[] prvkey, byte[] pubkey, byte[] passphrase)
+
+```java
+public void addIdentity(String name, byte[] prvkey, byte[] pubkey, byte[] passphrase)
+    throws JSchException
+```
+
+Registers an identity supplied entirely as in-memory byte arrays. Useful when keys are stored in a secrets manager or generated programmatically.
+
+<ParamField path="name" type="String" required>
+  Logical name used to identify this key in the repository.
+</ParamField>
+<ParamField path="prvkey" type="byte[]" required>
+  Private key bytes in OpenSSH or PEM format.
+</ParamField>
+<ParamField path="pubkey" type="byte[]">
+  Public key or certificate bytes. May be `null`.
+</ParamField>
+<ParamField path="passphrase" type="byte[]">
+  Passphrase bytes, or `null`.
+</ParamField>
+
+---
+
+### addIdentity(Identity identity, byte[] passphrase)
+
+```java
+public void addIdentity(Identity identity, byte[] passphrase) throws JSchException
+```
+
+Registers a custom `Identity` implementation. The passphrase, if provided, is used to decrypt the identity before registration and the byte array is zeroed afterwards.
+
+<ParamField path="identity" type="Identity" required>
+  Any object implementing `com.jcraft.jsch.Identity`.
+</ParamField>
+<ParamField path="passphrase" type="byte[]">
+  Passphrase bytes, or `null`.
+</ParamField>
+
+---
+
+### removeIdentity(Identity identity)
+
+```java
+public void removeIdentity(Identity identity) throws JSchException
+```
+
+Removes a previously registered identity from the repository.
+
+---
+
+### removeAllIdentity()
+
+```java
+public void removeAllIdentity() throws JSchException
+```
+
+Clears all identities from the identity repository.
+
+---
+
+### getIdentityNames()
+
+```java
+public Vector<String> getIdentityNames() throws JSchException
+```
+
+Returns the logical names of all registered identities.
+
+---
+
+## Known-hosts verification
+
+### setKnownHosts(String filename)
+
+```java
+public void setKnownHosts(String filename) throws JSchException
+```
+
+Loads the known-hosts database from a file in OpenSSH `known_hosts` format. Creates a `KnownHosts` instance if one does not already exist. Called multiple times, additional entries are merged.
+
+<ParamField path="filename" type="String" required>
+  Filesystem path to the `known_hosts` file (e.g. `~/.ssh/known_hosts`).
+</ParamField>
+
+```java
+jsch.setKnownHosts(System.getProperty("user.home") + "/.ssh/known_hosts");
+```
+
+---
+
+### setKnownHosts(InputStream stream)
+
+```java
+public void setKnownHosts(InputStream stream) throws JSchException
+```
+
+Loads known-hosts entries from an `InputStream`. Useful when embedding known-hosts data in resources or reading from a database.
+
+<ParamField path="stream" type="InputStream" required>
+  Stream containing `known_hosts`-formatted content.
+</ParamField>
+
+---
+
+### getHostKeyRepository()
+
+```java
+public HostKeyRepository getHostKeyRepository()
+```
+
+Returns the active `HostKeyRepository`. A default `KnownHosts` instance is created lazily if none has been set.
+
+**Returns** `HostKeyRepository`
+
+---
+
+### setHostKeyRepository(HostKeyRepository hkr)
+
+```java
+public void setHostKeyRepository(HostKeyRepository hkr)
+```
+
+Replaces the host-key repository with a custom implementation. Use this to integrate with enterprise certificate stores or in-memory test repositories.
+
+<ParamField path="hkr" type="HostKeyRepository" required>
+  Custom host key repository.
+</ParamField>
+
+---
+
+## Identity repository
+
+### getIdentityRepository()
+
+```java
+public synchronized IdentityRepository getIdentityRepository()
+```
+
+Returns the active `IdentityRepository`. Defaults to a `LocalIdentityRepository` backed by the local filesystem.
+
+---
+
+### setIdentityRepository(IdentityRepository ir)
+
+```java
+public synchronized void setIdentityRepository(IdentityRepository ir)
+```
+
+Replaces the identity repository. Pass `null` to restore the default local repository. Use this to integrate with an SSH agent (e.g. `AgentIdentityRepository`).
+
+<ParamField path="ir" type="IdentityRepository">
+  Custom repository, or `null` to reset to the default.
+</ParamField>
+
+```java
+// Use system SSH agent for authentication
+SSHAgentConnector connector = new SSHAgentConnector();
+jsch.setIdentityRepository(new AgentIdentityRepository(connector));
+```
+
+---
+
+## Logging
+
+### setLogger(Logger logger) — static
+
+```java
+public static void setLogger(Logger logger)
+```
+
+Sets the global logger used by all `JSch` instances that do not have an instance-level logger. Pass `null` to suppress all logging.
+
+<ParamField path="logger" type="Logger">
+  Implementation of `com.jcraft.jsch.Logger`, or `null`.
+</ParamField>
+
+```java
+// Use java.util.logging (built-in adapter)
+JSch.setLogger(new JulLogger());
+
+// Suppress all logging
+JSch.setLogger(null);
+```
+
+---
+
+### getLogger() — static
+
+```java
+public static Logger getLogger()
+```
+
+Returns the globally configured logger.
+
+---
+
+### setInstanceLogger(Logger logger)
+
+```java
+public void setInstanceLogger(Logger logger)
+```
+
+Sets a per-instance logger that overrides the global logger for this `JSch` instance only. Pass `null` to fall back to the global logger.
+
+---
+
+### getInstanceLogger()
+
+```java
+public Logger getInstanceLogger()
+```
+
+Returns the logger in effect for this instance (instance logger if set, global logger otherwise).
+
+---
+
+## Global configuration
+
+Static config methods affect all sessions created from any `JSch` instance unless overridden at the `Session` level.
+
+### setConfig(String key, String value) — static
+
+```java
+public static void setConfig(String key, String value)
+```
+
+Sets a single global configuration property. The key `"PubkeyAcceptedKeyTypes"` is transparently redirected to `"PubkeyAcceptedAlgorithms"` for backward compatibility.
+
+<ParamField path="key" type="String" required>
+  Configuration key (e.g. `"StrictHostKeyChecking"`, `"PreferredAuthentications"`).
+</ParamField>
+<ParamField path="value" type="String" required>
+  Configuration value.
+</ParamField>
+
+```java
+// Disable strict host key checking (useful for testing only)
+JSch.setConfig("StrictHostKeyChecking", "no");
+
+// Restrict key-exchange algorithms
+JSch.setConfig("kex", "curve25519-sha256,ecdh-sha2-nistp256");
+
+// Limit cipher suite
+JSch.setConfig("cipher.c2s", "aes256-gcm@openssh.com,aes128-gcm@openssh.com");
+JSch.setConfig("cipher.s2c", "aes256-gcm@openssh.com,aes128-gcm@openssh.com");
+```
+
+---
+
+### setConfig(Hashtable config) — static
+
+```java
+public static void setConfig(Hashtable<String, String> newconf)
+```
+
+Sets multiple configuration properties at once. All entries in `newconf` are merged into the global config table.
+
+<ParamField path="newconf" type="Hashtable<String, String>" required>
+  Map of key-value configuration pairs.
+</ParamField>
+
+```java
+Hashtable<String, String> cfg = new Hashtable<>();
+cfg.put("StrictHostKeyChecking", "no");
+cfg.put("PreferredAuthentications", "publickey,password");
+JSch.setConfig(cfg);
+```
+
+---
+
+### getConfig(String key) — static
+
+```java
+public static String getConfig(String key)
+```
+
+Returns the global value for `key`, or `null` if not set.
+
+<ParamField path="key" type="String" required>
+  Configuration key to look up.
+</ParamField>
+
+**Returns** `String` or `null`.
+
+```java
+String currentKex = JSch.getConfig("kex");
+```
+
+---
+
+### getConfig() — static
+
+```java
+public static Map<String, String> getConfig()
+```
+
+Returns an unmodifiable snapshot of all global configuration entries. Added in version 0.2.23. The key `"PubkeyAcceptedKeyTypes"` is normalized to `"PubkeyAcceptedAlgorithms"` in the returned map.
+
+**Returns** `Map<String, String>` — unmodifiable.
+
+```java
+Map<String, String> allConfig = JSch.getConfig();
+allConfig.forEach((k, v) -> System.out.println(k + " = " + v));
+```
+
+---
+
+## Common usage patterns
+
+### Password authentication
+
+```java
+JSch jsch = new JSch();
+jsch.setKnownHosts("~/.ssh/known_hosts");
+
+Session session = jsch.getSession("alice", "example.com", 22);
+session.setPassword("p@ssw0rd".getBytes(StandardCharsets.UTF_8));
+session.connect(10_000);
+
+// ... use session ...
+
+session.disconnect();
+```
+
+### Public-key authentication
+
+```java
+JSch jsch = new JSch();
+jsch.setKnownHosts("~/.ssh/known_hosts");
+jsch.addIdentity("~/.ssh/id_ed25519");             // unencrypted
+// or
+jsch.addIdentity("~/.ssh/id_rsa", passphrase);     // encrypted
+
+Session session = jsch.getSession("alice", "example.com");
+session.connect(10_000);
+```
+
+### Interactive/trust-on-first-use via UserInfo
+
+```java
+JSch jsch = new JSch();
+Session session = jsch.getSession("alice", "example.com");
+session.setUserInfo(new MyUserInfo()); // implement UserInfo
+session.connect();
+```

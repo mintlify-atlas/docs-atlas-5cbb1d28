@@ -1,0 +1,200 @@
+---
+title: "Configure logging in JSch"
+description: "Enable and customize JSch logging using the built-in SLF4J, Log4j2, or JUL adapters, or implement the Logger interface to route log output anywhere."
+---
+
+By default JSch discards all log output. To see what happens inside a session—key exchange, authentication steps, channel opens, and errors—you register a logger with `JSch.setLogger` before creating any sessions. JSch ships with three ready-to-use adapters and a simple two-method interface for custom implementations.
+
+## The Logger interface
+
+```java
+package com.jcraft.jsch;
+
+public interface Logger {
+    int DEBUG = 0;
+    int INFO  = 1;
+    int WARN  = 2;
+    int ERROR = 3;
+    int FATAL = 4;
+
+    boolean isEnabled(int level);
+
+    void log(int level, String message);
+
+    // Default implementation appends the stack trace and delegates to log(level, message).
+    default void log(int level, String message, Throwable cause) { ... }
+}
+```
+
+JSch calls `isEnabled` before constructing the log message. Return `false` for a level to skip string formatting entirely and avoid allocations on the hot path.
+
+## Built-in loggers
+
+JSch includes three adapters so you can start logging with a single line of code.
+
+<Tabs>
+  <Tab title="SLF4J">
+    `Slf4jLogger` delegates to the SLF4J logger named after `com.jcraft.jsch.JSch`. Add the SLF4J API and your chosen binding (Logback, Log4j2-SLF4J, etc.) to your classpath.
+
+    ```java
+    import com.jcraft.jsch.JSch;
+    import com.jcraft.jsch.Slf4jLogger;
+
+    JSch.setLogger(new Slf4jLogger());
+    JSch jsch = new JSch();
+    ```
+
+    Level mapping:
+
+    | JSch level | SLF4J level |
+    |---|---|
+    | `DEBUG` | `debug` |
+    | `INFO` | `info` |
+    | `WARN` | `warn` |
+    | `ERROR` | `error` |
+    | `FATAL` | `error` |
+
+    Control verbosity through your normal SLF4J configuration. For example, in `logback.xml`:
+
+    ```xml
+    <logger name="com.jcraft.jsch" level="DEBUG"/>
+    ```
+  </Tab>
+
+  <Tab title="Log4j2">
+    `Log4j2Logger` delegates to the Log4j2 logger named after `com.jcraft.jsch.JSch`. Add `log4j-core` and `log4j-api` to your classpath.
+
+    ```java
+    import com.jcraft.jsch.JSch;
+    import com.jcraft.jsch.Log4j2Logger;
+
+    JSch.setLogger(new Log4j2Logger());
+    JSch jsch = new JSch();
+    ```
+
+    Level mapping:
+
+    | JSch level | Log4j2 level |
+    |---|---|
+    | `DEBUG` | `DEBUG` |
+    | `INFO` | `INFO` |
+    | `WARN` | `WARN` |
+    | `ERROR` | `ERROR` |
+    | `FATAL` | `FATAL` |
+
+    Configure the logger in your `log4j2.xml`:
+
+    ```xml
+    <Logger name="com.jcraft.jsch" level="debug" additivity="false">
+        <AppenderRef ref="Console"/>
+    </Logger>
+    ```
+  </Tab>
+
+  <Tab title="Java Util Logging">
+    `JulLogger` delegates to `java.util.logging`. No extra dependencies are required.
+
+    ```java
+    import com.jcraft.jsch.JSch;
+    import com.jcraft.jsch.JulLogger;
+
+    JSch.setLogger(new JulLogger());
+    JSch jsch = new JSch();
+    ```
+
+    Level mapping:
+
+    | JSch level | JUL level |
+    |---|---|
+    | `DEBUG` | `FINE` |
+    | `INFO` | `INFO` |
+    | `WARN` | `WARNING` |
+    | `ERROR` | `SEVERE` |
+    | `FATAL` | `SEVERE` |
+
+    Enable `FINE` logging for the JSch logger via code:
+
+    ```java
+    import java.util.logging.Level;
+    import java.util.logging.Logger;
+
+    Logger.getLogger("com.jcraft.jsch.JSch").setLevel(Level.FINE);
+    ```
+  </Tab>
+</Tabs>
+
+## Implementing a custom logger
+
+When none of the built-in adapters fit—for example, when you want to capture JSch logs in a test assertion or a telemetry pipeline—implement `Logger` directly.
+
+```java
+import com.jcraft.jsch.Logger;
+import java.util.HashMap;
+import java.util.Map;
+
+public class ConsoleLogger implements Logger {
+
+    private static final Map<Integer, String> LEVEL_NAMES = new HashMap<>();
+
+    static {
+        LEVEL_NAMES.put(DEBUG, "DEBUG");
+        LEVEL_NAMES.put(INFO,  "INFO ");
+        LEVEL_NAMES.put(WARN,  "WARN ");
+        LEVEL_NAMES.put(ERROR, "ERROR");
+        LEVEL_NAMES.put(FATAL, "FATAL");
+    }
+
+    @Override
+    public boolean isEnabled(int level) {
+        return level >= INFO; // suppress DEBUG output
+    }
+
+    @Override
+    public void log(int level, String message) {
+        System.err.println("[JSch " + LEVEL_NAMES.get(level) + "] " + message);
+    }
+}
+```
+
+Register it globally before any `JSch` instance is created:
+
+```java
+JSch.setLogger(new ConsoleLogger());
+JSch jsch = new JSch();
+```
+
+<Note>
+  `JSch.setLogger` is a static method. It sets the logger for all `JSch` instances in the JVM, not just the one you are about to create.
+</Note>
+
+## Enabling all log levels
+
+The example from the JSch source enables every level and prints to `System.err`:
+
+```java
+JSch.setLogger(new com.jcraft.jsch.Logger() {
+
+    private final Map<Integer, String> names = Map.of(
+        DEBUG, "DEBUG: ",
+        INFO,  "INFO: ",
+        WARN,  "WARN: ",
+        ERROR, "ERROR: ",
+        FATAL, "FATAL: "
+    );
+
+    @Override
+    public boolean isEnabled(int level) {
+        return true; // enable everything
+    }
+
+    @Override
+    public void log(int level, String message) {
+        System.err.print(names.get(level));
+        System.err.println(message);
+    }
+});
+```
+
+<Tip>
+  Enable `DEBUG` during development to see the full SSH handshake, including algorithm negotiation and authentication method selection. Switch back to `INFO` or `WARN` in production to avoid logging sensitive session details.
+</Tip>

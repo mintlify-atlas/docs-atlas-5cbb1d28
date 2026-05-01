@@ -1,0 +1,319 @@
+---
+title: "Identity and IdentityRepository interface reference"
+description: "API reference for the Identity interface and IdentityRepository interface — how JSch manages and resolves private key identities during authentication."
+---
+
+Authentication in JSch is mediated through two interfaces: `Identity` represents a single private key (or hardware token credential), and `IdentityRepository` is a collection of `Identity` objects that JSch queries during public-key authentication. The default repository stores identities loaded via `JSch.addIdentity()`; you can replace it with a custom implementation to integrate with an SSH agent, a hardware security key, or any other credential store.
+
+---
+
+## Identity interface
+
+`com.jcraft.jsch.Identity`
+
+An `Identity` encapsulates a private key and exposes only the operations required for SSH public-key authentication — signing challenge data and exposing the public key blob. The private key material itself is never returned.
+
+---
+
+### getName()
+
+```java
+String getName()
+```
+
+Returns a human-readable name that uniquely identifies this identity within its `IdentityRepository`. For file-backed identities this is the absolute path to the private key file.
+
+**Returns** a non-`null` `String`.
+
+---
+
+### getAlgName()
+
+```java
+String getAlgName()
+```
+
+Returns the SSH algorithm name for this key, such as `"ssh-rsa"`, `"ssh-ed25519"`, or `"ecdsa-sha2-nistp256"`. JSch uses this value to match the identity against the server's list of accepted public-key algorithms.
+
+**Returns** a non-`null` SSH algorithm name string.
+
+---
+
+### getPublicKeyBlob()
+
+```java
+byte[] getPublicKeyBlob()
+```
+
+Returns the wire-format public key blob as defined in RFC 4253 §6.6. JSch sends this blob to the server during the `publickey` authentication pre-flight check. Returns `null` if the public key is not yet available (e.g. an encrypted identity before `setPassphrase` has been called).
+
+---
+
+### getSignature(byte[] data)
+
+```java
+byte[] getSignature(byte[] data)
+```
+
+Signs `data` with this identity's private key using the default algorithm for the key type. For RSA keys the default algorithm is `ssh-rsa` (SHA-1), which many modern servers no longer accept — override `getSignature(byte[], String)` to use `rsa-sha2-256` or `rsa-sha2-512` instead.
+
+<ParamField path="data" type="byte[]" required>
+  The challenge bytes to sign, provided by the server.
+</ParamField>
+
+**Returns** the raw signature bytes.
+
+---
+
+### getSignature(byte[] data, String alg)
+
+```java
+default byte[] getSignature(byte[] data, String alg)
+```
+
+Signs `data` using the specified signature algorithm. The default implementation in the interface simply calls `getSignature(data)` and ignores `alg` — you must override this method to support `rsa-sha2-256` or `rsa-sha2-512` with RSA keys.
+
+<ParamField path="data" type="byte[]" required>
+  The challenge bytes to sign.
+</ParamField>
+<ParamField path="alg" type="String" required>
+  SSH signature algorithm name, e.g. `"rsa-sha2-256"`, `"rsa-sha2-512"`, `"ssh-ed25519"`.
+</ParamField>
+
+**Returns** the raw signature bytes.
+
+**Note:** This method was added in version 0.1.57. The `@since 0.1.57` javadoc tag marks it.
+
+---
+
+### setPassphrase(byte[] passphrase)
+
+```java
+boolean setPassphrase(byte[] passphrase) throws JSchException
+```
+
+Decrypts the private key material using `passphrase`. Returns `true` if the key is now accessible (either decryption succeeded or the key was already unencrypted). Returns `false` if the passphrase was incorrect.
+
+<ParamField path="passphrase" type="byte[]" required>
+  Passphrase bytes. Pass `null` or an empty array for keys that have no passphrase.
+</ParamField>
+
+**Throws** `JSchException` on underlying cryptographic errors.
+
+---
+
+### isEncrypted()
+
+```java
+boolean isEncrypted()
+```
+
+Returns `true` if the private key material is currently encrypted and `setPassphrase` has not yet been called successfully.
+
+---
+
+### clear()
+
+```java
+void clear()
+```
+
+Disposes of any in-memory private key material. Call this when you no longer need the identity to limit the window during which sensitive bytes are on the heap.
+
+---
+
+### decrypt() [deprecated]
+
+```java
+@Deprecated
+default boolean decrypt()
+```
+
+Deprecated. This method throws `UnsupportedOperationException` in the default interface implementation. Use `setPassphrase(byte[])` instead.
+
+---
+
+## IdentityRepository interface
+
+`com.jcraft.jsch.IdentityRepository`
+
+An `IdentityRepository` is a container for `Identity` objects. JSch holds one active repository per `JSch` instance. During public-key authentication JSch iterates `getIdentities()` and tries each identity in order.
+
+---
+
+### Status constants
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `IdentityRepository.UNAVAILABLE` | `0` | The repository service is not accessible (e.g. the agent socket path does not exist). |
+| `IdentityRepository.NOTRUNNING` | `1` | The backing agent process exists but is not running. |
+| `IdentityRepository.RUNNING` | `2` | The repository is fully operational. |
+
+---
+
+### getName()
+
+```java
+String getName()
+```
+
+Returns a display name for the repository. Used in log messages. For example, an SSH agent adapter might return `"ssh-agent"`.
+
+---
+
+### getStatus()
+
+```java
+int getStatus()
+```
+
+Returns one of `UNAVAILABLE`, `NOTRUNNING`, or `RUNNING`. JSch checks this before iterating identities.
+
+---
+
+### getIdentities()
+
+```java
+Vector<Identity> getIdentities()
+```
+
+Returns all identities currently held in the repository. JSch calls this during every public-key authentication attempt. The `Vector` type is retained for backward compatibility with older JSch APIs.
+
+**Returns** a `Vector<Identity>`, possibly empty. Never returns `null`.
+
+---
+
+### add(byte[] identity)
+
+```java
+boolean add(byte[] identity)
+```
+
+Adds a new identity encoded as a raw byte array (typically a private key blob in the format used by the SSH agent protocol). Returns `true` on success.
+
+<ParamField path="identity" type="byte[]" required>
+  Encoded private key material.
+</ParamField>
+
+---
+
+### remove(byte[] blob)
+
+```java
+boolean remove(byte[] blob)
+```
+
+Removes the identity whose public key blob matches `blob`. Returns `true` if an entry was found and removed.
+
+<ParamField path="blob" type="byte[]" required>
+  Public key blob identifying the identity to remove.
+</ParamField>
+
+---
+
+### removeAll()
+
+```java
+void removeAll()
+```
+
+Removes all identities from the repository.
+
+---
+
+## Registering a repository
+
+Call `JSch.setIdentityRepository(IdentityRepository)` before opening sessions to replace the default file-backed repository.
+
+```java
+JSch jsch = new JSch();
+jsch.setIdentityRepository(new MyAgentRepository());
+
+Session session = jsch.getSession("user", "host");
+session.connect();
+```
+
+Passing `null` resets the repository to the built-in default.
+
+---
+
+## Implementing a custom IdentityRepository
+
+The example below wraps a list of in-memory `KeyPair` objects as an `IdentityRepository`.
+
+```java
+import com.jcraft.jsch.*;
+import java.util.List;
+import java.util.Vector;
+
+public class InMemoryIdentityRepository implements IdentityRepository {
+
+    private final Vector<Identity> identities = new Vector<>();
+
+    /** Add a KeyPair as an identity. */
+    public void addKeyPair(JSch jsch, KeyPair kpair) throws JSchException {
+        // JSch.addIdentity internally creates an IdentityFile wrapping the KeyPair.
+        // Here we build a lightweight anonymous Identity instead.
+        identities.add(new Identity() {
+            @Override
+            public String getName() { return kpair.getKeyTypeString(); }
+            @Override
+            public String getAlgName() { return kpair.getKeyTypeString(); }
+            @Override
+            public byte[] getPublicKeyBlob() { return kpair.getPublicKeyBlob(); }
+            @Override
+            public byte[] getSignature(byte[] data) { return kpair.getSignature(data); }
+            @Override
+            public byte[] getSignature(byte[] data, String alg) {
+                return kpair.getSignature(data, alg);
+            }
+            @Override
+            public boolean setPassphrase(byte[] passphrase) throws JSchException {
+                return kpair.decrypt(passphrase);
+            }
+            @Override
+            public boolean isEncrypted() { return kpair.isEncrypted(); }
+            @Override
+            public void clear() { kpair.dispose(); }
+        });
+    }
+
+    @Override
+    public String getName() { return "InMemoryIdentityRepository"; }
+
+    @Override
+    public int getStatus() { return RUNNING; }
+
+    @Override
+    public Vector<Identity> getIdentities() { return identities; }
+
+    @Override
+    public boolean add(byte[] identity) { return false; } // not supported
+
+    @Override
+    public boolean remove(byte[] blob) {
+        return identities.removeIf(id -> {
+            byte[] pub = id.getPublicKeyBlob();
+            return pub != null && java.util.Arrays.equals(pub, blob);
+        });
+    }
+
+    @Override
+    public void removeAll() { identities.clear(); }
+}
+```
+
+Usage:
+
+```java
+JSch jsch = new JSch();
+InMemoryIdentityRepository repo = new InMemoryIdentityRepository();
+
+KeyPair kpair = KeyPair.genKeyPair(jsch, KeyPair.ED25519);
+repo.addKeyPair(jsch, kpair);
+
+jsch.setIdentityRepository(repo);
+
+Session session = jsch.getSession("user", "192.168.1.10");
+session.connect();
+```

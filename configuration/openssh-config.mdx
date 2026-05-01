@@ -1,0 +1,206 @@
+---
+title: "Use OpenSSH config files with JSch"
+description: "Load a standard ~/.ssh/config file into JSch so that host aliases, usernames, ports, and algorithm preferences are read automatically from one place."
+---
+
+`OpenSSHConfig` is a built-in JSch class that parses the same `~/.ssh/config` format used by the OpenSSH client. Once you load a config file and register it with a `JSch` instance, JSch automatically resolves host aliases to real hostnames, picks up per-host usernames and ports, and applies algorithm preferences — without any programmatic `setConfig()` calls for those settings.
+
+This is especially useful when you manage many SSH targets or want to share a single config file between your `ssh` CLI and Java code.
+
+---
+
+## Loading a config file
+
+<Steps>
+  <Step title="Parse the file">
+    Call `OpenSSHConfig.parseFile()` with the path to your config file. The tilde (`~`) in the path is expanded automatically.
+
+    ```java
+    import com.jcraft.jsch.OpenSSHConfig;
+    import com.jcraft.jsch.ConfigRepository;
+
+    ConfigRepository configRepository = OpenSSHConfig.parseFile("~/.ssh/config");
+    ```
+  </Step>
+  <Step title="Register it with JSch">
+    Pass the returned `ConfigRepository` to the `JSch` instance before creating any sessions.
+
+    ```java
+    JSch jsch = new JSch();
+    jsch.setConfigRepository(configRepository);
+    ```
+  </Step>
+  <Step title="Open a session using a host alias">
+    Use the `Host` alias from your config file — JSch resolves `Hostname`, `User`, and `Port` automatically.
+
+    ```java
+    // "staging" is defined as a Host block in ~/.ssh/config
+    Session session = jsch.getSession("staging");
+    session.connect();
+    ```
+
+    If you pass only a host alias (no explicit username), JSch reads the `User` value from the matching `Host` block.
+  </Step>
+</Steps>
+
+---
+
+## Parsing a config string
+
+If you want to supply the config programmatically rather than reading a file on disk, use `OpenSSHConfig.parse()` instead:
+
+```java
+String config =
+    "Host staging\n" +
+    "  Hostname 10.0.1.42\n" +
+    "  User deploy\n" +
+    "  Port 2222\n" +
+    "\n" +
+    "Host *\n" +
+    "  PreferredAuthentications publickey,password\n" +
+    "  ConnectTimeout 15\n";
+
+ConfigRepository configRepository = com.jcraft.jsch.OpenSSHConfig.parse(config);
+jsch.setConfigRepository(configRepository);
+
+Session session = jsch.getSession("staging");
+// Connects to deploy@10.0.1.42:2222
+session.connect();
+```
+
+---
+
+## Supported keywords
+
+`OpenSSHConfig` recognises the following subset of OpenSSH client keywords:
+
+<AccordionGroup>
+  <Accordion title="Connection routing">
+    | Keyword | Description |
+    |---------|-------------|
+    | `Host` | Pattern that matches one or more hostnames. Patterns support `*` and `?` wildcards and negation with `!`. |
+    | `Hostname` | The real hostname (or IP) to connect to. Overrides the alias used in `getSession()`. |
+    | `User` | Remote username. Overrides the username passed to `getSession()`. |
+    | `Port` | Remote TCP port. Defaults to 22 if omitted. |
+    | `HostKeyAlias` | Use this string as the key when looking up the host in `known_hosts`. |
+    | `UserKnownHostsFile` | Path to the `known_hosts` file for this host. |
+  </Accordion>
+  <Accordion title="Authentication">
+    | Keyword | Description |
+    |---------|-------------|
+    | `IdentityFile` | Path(s) to the private key file(s) to try for public-key authentication. |
+    | `PreferredAuthentications` | Comma-separated list of authentication methods in preference order. |
+    | `PubkeyAcceptedAlgorithms` | Signature algorithms accepted for public-key authentication (also `PubkeyAcceptedKeyTypes`). |
+    | `NumberOfPasswordPrompts` | Maximum number of password prompts before giving up (maps to `MaxAuthTries`). |
+    | `ForwardAgent` | Whether to forward the SSH agent connection. |
+  </Accordion>
+  <Accordion title="Cryptographic algorithms">
+    | Keyword | Description |
+    |---------|-------------|
+    | `KexAlgorithms` | Key exchange algorithms (maps to JSch config key `kex`). |
+    | `HostKeyAlgorithms` | Accepted server host key types (maps to `server_host_key`). |
+    | `Ciphers` | Symmetric ciphers (maps to both `cipher.c2s` and `cipher.s2c`). |
+    | `Macs` | Message authentication codes (maps to both `mac.c2s` and `mac.s2c`). |
+    | `CASignatureAlgorithms` | Algorithms allowed for CA certificate signatures (maps to `ca_signature_algorithms`). |
+    | `FingerprintHash` | Hash algorithm used to display host key fingerprints (`sha256` or `md5`). |
+  </Accordion>
+  <Accordion title="Compression and timeouts">
+    | Keyword | Description |
+    |---------|-------------|
+    | `Compression` | Enable (`yes`) or disable (`no`) zlib compression. |
+    | `CompressionLevel` | zlib compression level 1–9 (maps to `compression_level`). |
+    | `ConnectTimeout` | Connection timeout in seconds. JSch converts this to milliseconds internally. |
+    | `ServerAliveInterval` | Interval in seconds between keep-alive messages. Also converted to milliseconds. |
+  </Accordion>
+  <Accordion title="Port forwarding">
+    | Keyword | Description |
+    |---------|-------------|
+    | `LocalForward` | Local port forwarding rule (`LocalForward localPort remoteHost:remotePort`). |
+    | `RemoteForward` | Remote port forwarding rule. |
+    | `ClearAllForwardings` | If `yes`, clears all forwarding rules defined elsewhere. |
+    | `RequestTTY` | Whether to request a pseudo-terminal. |
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Algorithm list modifiers
+
+For keywords that accept a list of algorithms (`KexAlgorithms`, `Ciphers`, `HostKeyAlgorithms`, `MACs`, `PubkeyAcceptedAlgorithms`, `CASignatureAlgorithms`), OpenSSH supports prefix characters to modify rather than replace the JSch global defaults:
+
+| Prefix | Meaning | Example |
+|--------|---------|---------|
+| *(none)* | Replace the entire list | `KexAlgorithms curve25519-sha256` |
+| `+` | Append to the end of the default list | `Ciphers +aes128-cbc` |
+| `-` | Remove from the default list | `Ciphers -aes128-ctr` |
+| `^` | Prepend to the front of the default list | `KexAlgorithms ^diffie-hellman-group14-sha256` |
+
+```
+Host legacy-server
+  HostKeyAlgorithms +ssh-rsa
+  PubkeyAcceptedAlgorithms +ssh-rsa
+```
+
+---
+
+## Example `~/.ssh/config`
+
+```
+# Default settings for all hosts
+Host *
+  ConnectTimeout 15
+  ServerAliveInterval 60
+  PreferredAuthentications publickey,keyboard-interactive,password
+  FingerprintHash sha256
+
+# Staging server — non-standard port, dedicated key
+Host staging
+  Hostname 10.0.1.42
+  User deploy
+  Port 2222
+  IdentityFile ~/.ssh/id_ed25519_staging
+
+# Legacy host that only supports RSA/SHA-1
+Host old-server
+  Hostname 192.168.0.10
+  User admin
+  HostKeyAlgorithms +ssh-rsa
+  PubkeyAcceptedAlgorithms +ssh-rsa
+```
+
+Loading this file:
+
+```java
+JSch jsch = new JSch();
+jsch.setConfigRepository(OpenSSHConfig.parseFile("~/.ssh/config"));
+
+// Connects to deploy@10.0.1.42:2222 using ~/.ssh/id_ed25519_staging
+Session staging = jsch.getSession("staging");
+staging.connect();
+
+// Connects with ssh-rsa fallback enabled
+Session legacy = jsch.getSession("old-server");
+legacy.connect();
+```
+
+---
+
+## Combining OpenSSHConfig with programmatic config
+
+`OpenSSHConfig` settings take effect at session-creation time through `JSch.getSession()`. You can still call `session.setConfig()` after creating the session to override individual keys — the last-write wins.
+
+```java
+jsch.setConfigRepository(OpenSSHConfig.parseFile("~/.ssh/config"));
+
+Session session = jsch.getSession("staging");
+
+// Override a single key programmatically, even if config file set it
+session.setConfig("StrictHostKeyChecking", "no");
+session.connect();
+```
+
+<Warning>
+Setting `StrictHostKeyChecking` to `no` disables host key verification and makes the connection vulnerable to man-in-the-middle attacks. Use it only in controlled test environments.
+</Warning>
+
+If no `ConfigRepository` is set, or if the matching `Host` block does not contain a particular keyword, JSch falls back to the global defaults set via `JSch.setConfig()`.

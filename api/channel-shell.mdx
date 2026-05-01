@@ -1,0 +1,305 @@
+---
+title: "ChannelShell reference — interactive shell"
+description: "Complete API reference for ChannelShell: open an interactive PTY-backed shell session, configure the terminal, and pipe data through stdin and stdout."
+---
+
+`ChannelShell` opens a full interactive shell session on the remote host, backed by a pseudo-terminal (PTY) by default. It is the right choice when you need a persistent shell that handles multiple commands, job control, or programs that require a TTY. For running a single command and collecting its output, use [`ChannelExec`](/api/channel-exec) instead.
+
+Open a shell channel with `session.openChannel("shell")`, wire up the I/O streams, then call `connect()`:
+
+```java
+Channel channel = session.openChannel("shell");
+ChannelShell shell = (ChannelShell) channel;
+
+shell.setInputStream(System.in);
+shell.setOutputStream(System.out);
+shell.connect(3_000);
+```
+
+---
+
+## ChannelShell vs. ChannelExec
+
+| | `ChannelShell` | `ChannelExec` |
+|---|---|---|
+| Use case | Interactive terminal session | Run a single command |
+| PTY | Allocated by default | Not allocated by default |
+| stdin/stdout | Multiplexed on one stream pair | Separate stdout and stderr |
+| Exit status | Not meaningful (shell can run many commands) | Returned via `getExitStatus()` |
+| Lifecycle | Stays open until the user exits or the session drops | Closes when the command exits |
+
+---
+
+## I/O streams
+
+`ChannelShell` uses the standard `Channel` stream API. Attach streams before calling `connect()`.
+
+```java
+// Connect terminal stdin/stdout directly
+shell.setInputStream(System.in);
+shell.setOutputStream(System.out);
+
+// Or use piped streams for programmatic control
+PipedOutputStream toShell   = new PipedOutputStream();
+PipedInputStream  fromShell = new PipedInputStream();
+shell.setInputStream(new PipedInputStream(toShell));
+shell.setOutputStream(new PipedOutputStream(fromShell));
+```
+
+Both `setInputStream` and `setOutputStream` are inherited from `Channel`. Write commands to the input stream as if typing at a terminal; terminate each command with `\n`.
+
+---
+
+## Terminal type
+
+### `setPtyType(String type)`
+
+Set the terminal type advertised to the remote shell (the `TERM` environment variable). Must be called before `connect()`. Defaults to `"vt100"` with dimensions 80×24.
+
+```java
+shell.setPtyType("xterm-256color");
+```
+
+<ParamField path="type" type="String" required>
+  Terminal type string. Common values: `"xterm"`, `"xterm-256color"`, `"vt100"`, `"vt102"`, `"ansi"`.
+</ParamField>
+
+### `setPtyType(String type, int col, int row, int wp, int hp)`
+
+Set the terminal type and declare the initial window size.
+
+```java
+shell.setPtyType("xterm-256color", 220, 50, 1760, 400);
+```
+
+<ParamField path="type" type="String" required>
+  Terminal type string.
+</ParamField>
+<ParamField path="col" type="int">
+  Terminal width in character columns.
+</ParamField>
+<ParamField path="row" type="int">
+  Terminal height in character rows.
+</ParamField>
+<ParamField path="wp" type="int">
+  Terminal width in pixels (informational).
+</ParamField>
+<ParamField path="hp" type="int">
+  Terminal height in pixels (informational).
+</ParamField>
+
+---
+
+## PTY control
+
+### `setPty(boolean enable)`
+
+Enable or disable PTY allocation. `ChannelShell` sets this to `true` in its constructor, so explicit calls are only needed to suppress the PTY.
+
+```java
+shell.setPty(false); // run a shell without a terminal (uncommon)
+```
+
+### `setPtySize(int col, int row, int wp, int hp)`
+
+Send a window resize notification (`SSH_MSG_CHANNEL_REQUEST` with type `window-change`) to the remote shell. Can be called after `connect()` to respond to local terminal resize events.
+
+```java
+// Resize the remote PTY after the local window changes
+shell.setPtySize(newCols, newRows, newCols * 8, newRows * 16);
+```
+
+<ParamField path="col" type="int">
+  New width in character columns.
+</ParamField>
+<ParamField path="row" type="int">
+  New height in character rows.
+</ParamField>
+<ParamField path="wp" type="int">
+  New width in pixels.
+</ParamField>
+<ParamField path="hp" type="int">
+  New height in pixels.
+</ParamField>
+
+---
+
+## Environment variables
+
+### `setEnv(String name, String value)`
+
+Pass an environment variable to the shell. Must be called before `connect()`. Whether the server honours these depends on its `AcceptEnv` configuration (typically controlled in `sshd_config`).
+
+```java
+shell.setEnv("LANG", "en_US.UTF-8");
+shell.setEnv("TERM", "xterm-256color"); // usually set via setPtyType, but can be overridden
+```
+
+<ParamField path="name" type="String" required>
+  Variable name.
+</ParamField>
+<ParamField path="value" type="String" required>
+  Variable value.
+</ParamField>
+
+### `setEnv(byte[] name, byte[] value)` (inherited from `ChannelSession`)
+
+Raw bytes variant for names or values that require a specific encoding.
+
+```java
+shell.setEnv("LANG".getBytes(), "ja_JP.eucJP".getBytes());
+```
+
+---
+
+## Agent forwarding
+
+### `setAgentForwarding(boolean enable)`
+
+Forward the local SSH agent into the shell session so that the user can `ssh` from the remote host to other machines using local keys. Must be called before `connect()`.
+
+```java
+shell.setAgentForwarding(true);
+```
+
+---
+
+## X11 forwarding
+
+### `setXForwarding(boolean enable)` (inherited from `ChannelSession`)
+
+Request X11 display forwarding for the shell session. Requires the session to have been configured with the X11 display address before connecting.
+
+```java
+shell.setXForwarding(true);
+```
+
+---
+
+## Complete example
+
+The following example is adapted from `examples/Shell.java`. It connects `System.in` and `System.out` directly to the remote shell, replicating a simple terminal client.
+
+```java
+import com.jcraft.jsch.*;
+import java.io.*;
+
+public class ShellExample {
+    public static void main(String[] args) throws Exception {
+        JSch jsch = new JSch();
+        jsch.setKnownHosts(System.getProperty("user.home") + "/.ssh/known_hosts");
+        jsch.addIdentity(System.getProperty("user.home") + "/.ssh/id_rsa");
+
+        Session session = jsch.getSession("alice", "example.com", 22);
+        session.connect(30_000);
+
+        ChannelShell shell = (ChannelShell) session.openChannel("shell");
+
+        // Advertise a proper terminal type
+        shell.setPtyType("xterm-256color", 220, 50, 1760, 400);
+
+        // Optionally forward the local SSH agent
+        // shell.setAgentForwarding(true);
+
+        // Optionally set an environment variable
+        // shell.setEnv("LANG", "en_US.UTF-8");
+
+        // Wire up terminal I/O
+        shell.setInputStream(System.in);
+        shell.setOutputStream(System.out);
+
+        shell.connect(3_000);
+
+        // Block until the channel closes (user types 'exit' or session drops)
+        while (!shell.isClosed()) {
+            Thread.sleep(200);
+        }
+
+        shell.disconnect();
+        session.disconnect();
+    }
+}
+```
+
+---
+
+## Programmatic interaction example
+
+When automating a shell session use `PipedStream` pairs so you can write commands and read output from application code.
+
+```java
+import com.jcraft.jsch.*;
+import java.io.*;
+
+public class AutomatedShellExample {
+    public static void main(String[] args) throws Exception {
+        JSch jsch = new JSch();
+        jsch.addIdentity("/home/alice/.ssh/id_rsa");
+
+        Session session = jsch.getSession("alice", "example.com", 22);
+        session.setConfig("StrictHostKeyChecking", "no");
+        session.connect(10_000);
+
+        ChannelShell shell = (ChannelShell) session.openChannel("shell");
+
+        // Pipe for sending commands to the shell
+        PipedOutputStream commandPipe = new PipedOutputStream();
+        shell.setInputStream(new PipedInputStream(commandPipe));
+
+        // Pipe for reading shell output
+        PipedInputStream outputPipe = new PipedInputStream();
+        shell.setOutputStream(new PipedOutputStream(outputPipe));
+
+        shell.setPtyType("vt100");
+        shell.connect(5_000);
+
+        PrintWriter writer = new PrintWriter(new OutputStreamWriter(commandPipe));
+        BufferedReader reader = new BufferedReader(new InputStreamReader(outputPipe));
+
+        // Send a command (note the newline — the shell requires it)
+        writer.println("echo hello from shell");
+        writer.flush();
+
+        Thread.sleep(500); // allow the remote shell to process
+
+        // Drain available output
+        while (outputPipe.available() > 0) {
+            System.out.println(reader.readLine());
+        }
+
+        writer.println("exit");
+        writer.flush();
+
+        while (!shell.isClosed()) {
+            Thread.sleep(100);
+        }
+
+        shell.disconnect();
+        session.disconnect();
+    }
+}
+```
+
+<Note>
+  The programmatic interaction pattern above works but is fragile — shell prompts, escape sequences, and timing all affect output parsing. Consider `ChannelExec` with a sequence of commands, or a dedicated expect-style library, for robust automation.
+</Note>
+
+---
+
+## Quick-reference table
+
+| Method | Declared on | Description |
+|---|---|---|
+| `setPtyType(String)` | `ChannelSession` | Set terminal type; use 80×24 default size. |
+| `setPtyType(String, int, int, int, int)` | `ChannelSession` | Set terminal type and initial window size. |
+| `setPty(boolean)` | `ChannelSession` | Enable or disable PTY allocation (default `true`). |
+| `setPtySize(int, int, int, int)` | `ChannelSession` | Resize the remote PTY (can be called after connect). |
+| `setEnv(String, String)` | `ChannelSession` | Pass an environment variable to the shell. |
+| `setEnv(byte[], byte[])` | `ChannelSession` | Pass an environment variable (raw bytes). |
+| `setAgentForwarding(boolean)` | `ChannelSession` | Forward the local SSH agent. |
+| `setXForwarding(boolean)` | `ChannelSession` | Request X11 forwarding. |
+| `setInputStream(InputStream)` | `Channel` | Supply data to the shell's stdin. |
+| `setOutputStream(OutputStream)` | `Channel` | Receive data from the shell's stdout. |
+| `connect()` / `connect(int)` | `Channel` | Open the channel, with optional timeout (ms). |
+| `disconnect()` | `Channel` | Close the channel. |
+| `isClosed()` | `Channel` | `true` once the shell session has ended. |

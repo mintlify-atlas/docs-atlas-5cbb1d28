@@ -1,0 +1,207 @@
+---
+title: "Manage SSH known hosts and host keys in JSch"
+description: "Load known_hosts files, configure StrictHostKeyChecking, inspect host key fingerprints, and implement a custom HostKeyRepository in JSch."
+---
+
+When JSch connects to an SSH server it receives the server's public host key. Comparing that key against a list of previously seen keys—your `known_hosts` file—is the primary defense against man-in-the-middle attacks. This guide explains how to load that list, control what happens on a mismatch, and hook in your own key store.
+
+## Loading a known_hosts file
+
+Pass a file path to `JSch.setKnownHosts` before creating sessions. JSch reads the file in OpenSSH format (`~/.ssh/known_hosts`).
+
+```java
+import com.jcraft.jsch.JSch;
+import com.jcraft.jsch.Session;
+
+JSch jsch = new JSch();
+
+// Load the standard OpenSSH known_hosts file
+jsch.setKnownHosts("/home/alice/.ssh/known_hosts");
+
+Session session = jsch.getSession("alice", "ssh.example.com", 22);
+session.connect(); // fails if the host key is not in the file and checking is strict
+```
+
+You can also provide the known-hosts data as an `InputStream` if you store keys in a database or classpath resource:
+
+```java
+try (InputStream in = getClass().getResourceAsStream("/known_hosts")) {
+    jsch.setKnownHosts(in);
+}
+```
+
+## Inspecting loaded host keys
+
+After loading the file, iterate over the in-memory repository to view every known host, key type, and fingerprint.
+
+```java
+import com.jcraft.jsch.HostKey;
+import com.jcraft.jsch.HostKeyRepository;
+
+HostKeyRepository hkr = jsch.getHostKeyRepository();
+HostKey[] keys = hkr.getHostKey();
+
+if (keys != null) {
+    System.out.println("Known hosts in: " + hkr.getKnownHostsRepositoryID());
+    for (HostKey hk : keys) {
+        System.out.printf("%-40s  %-20s  %s%n",
+            hk.getHost(),
+            hk.getType(),         // e.g. ssh-ed25519, ecdsa-sha2-nistp256
+            hk.getFingerPrint(jsch)); // SHA-256 fingerprint
+    }
+}
+```
+
+After connecting you can also inspect the key the server actually presented:
+
+```java
+session.connect();
+HostKey hk = session.getHostKey();
+System.out.println("Server key: " + hk.getType() + " " + hk.getFingerPrint(jsch));
+```
+
+## StrictHostKeyChecking
+
+The `StrictHostKeyChecking` session configuration key controls what JSch does when a host key is not found, or does not match, the loaded repository.
+
+```java
+// "yes" – refuse the connection if the key is unknown or changed (most secure)
+session.setConfig("StrictHostKeyChecking", "yes");
+
+// "accept-new" – accept and store keys for new hosts; reject changed keys
+session.setConfig("StrictHostKeyChecking", "accept-new");
+
+// "ask" – delegate the decision to UserInfo.promptYesNo (default)
+session.setConfig("StrictHostKeyChecking", "ask");
+
+// "no" – accept any key silently (insecure, use only for testing)
+session.setConfig("StrictHostKeyChecking", "no");
+```
+
+<Warning>
+  Setting `StrictHostKeyChecking` to `"no"` disables host authentication entirely. An attacker can intercept your connection, present their own key, and your code will connect without any warning. Never use `"no"` in production; load a `known_hosts` file or implement a `HostKeyRepository` that validates keys against a trusted source.
+</Warning>
+
+## Hashing host names
+
+OpenSSH can store host entries as HMAC-SHA1 hashes instead of plaintext names, which prevents an attacker who reads your `known_hosts` file from learning which servers you connect to. Enable it with:
+
+```java
+session.setConfig("HashKnownHosts", "yes");
+```
+
+When this is set, JSch writes new entries with hashed hostnames. Existing plaintext entries still work for verification.
+
+## Implementing a custom HostKeyRepository
+
+If you need to store host keys in a database, a secrets manager, or a compiled-in trust store, implement `HostKeyRepository` and register it on the `JSch` instance.
+
+```java
+import com.jcraft.jsch.HostKey;
+import com.jcraft.jsch.HostKeyRepository;
+import com.jcraft.jsch.UserInfo;
+
+public class DatabaseHostKeyRepository implements HostKeyRepository {
+
+    @Override
+    public int check(String host, byte[] key) {
+        // Query your database for a matching (host, key) record.
+        boolean known   = lookupKey(host, key);
+        boolean changed = lookupHostWithDifferentKey(host, key);
+        if (changed)  return HostKeyRepository.CHANGED;
+        if (known)    return HostKeyRepository.OK;
+        return HostKeyRepository.NOT_INCLUDED;
+    }
+
+    @Override
+    public void add(HostKey hostkey, UserInfo ui) {
+        // Persist the new key to your database.
+        persistKey(hostkey.getHost(), hostkey.getType(), hostkey.getKey());
+    }
+
+    @Override
+    public void remove(String host, String type) {
+        deleteKey(host, type);
+    }
+
+    @Override
+    public void remove(String host, String type, byte[] key) {
+        deleteKey(host, type, key);
+    }
+
+    @Override
+    public String getKnownHostsRepositoryID() {
+        return "database://keys";
+    }
+
+    @Override
+    public HostKey[] getHostKey() {
+        return loadAllKeys();
+    }
+
+    @Override
+    public HostKey[] getHostKey(String host, String type) {
+        return loadKeysFor(host, type);
+    }
+}
+```
+
+Register it before creating any sessions:
+
+```java
+jsch.setHostKeyRepository(new DatabaseHostKeyRepository());
+```
+
+The `check` method must return one of three constants:
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `HostKeyRepository.OK` | 0 | Key matches a known entry — proceed |
+| `HostKeyRepository.NOT_INCLUDED` | 1 | Host is unknown — trigger `StrictHostKeyChecking` logic |
+| `HostKeyRepository.CHANGED` | 2 | Host is known but key differs — always triggers a warning or error |
+
+<Info>
+  JSch's built-in `KnownHosts` class implements `HostKeyRepository` by reading and writing the standard OpenSSH `known_hosts` file format. You do not need to extend it; `setKnownHosts` creates and registers an instance automatically.
+</Info>
+
+## Complete example
+
+```java
+import com.jcraft.jsch.Channel;
+import com.jcraft.jsch.HostKey;
+import com.jcraft.jsch.HostKeyRepository;
+import com.jcraft.jsch.JSch;
+import com.jcraft.jsch.Session;
+
+public class KnownHostsExample {
+    public static void main(String[] args) throws Exception {
+        JSch jsch = new JSch();
+
+        // Load the known_hosts file
+        jsch.setKnownHosts(System.getProperty("user.home") + "/.ssh/known_hosts");
+
+        // Print all known keys
+        HostKeyRepository hkr = jsch.getHostKeyRepository();
+        HostKey[] keys = hkr.getHostKey();
+        if (keys != null) {
+            for (HostKey hk : keys) {
+                System.out.printf("%-40s  %-20s  %s%n",
+                    hk.getHost(), hk.getType(), hk.getFingerPrint(jsch));
+            }
+        }
+
+        Session session = jsch.getSession("alice", "ssh.example.com", 22);
+        // Reject connections to hosts not already in known_hosts
+        session.setConfig("StrictHostKeyChecking", "yes");
+        session.setPassword("s3cr3t");
+        session.connect();
+
+        // Print the key the server presented
+        HostKey serverKey = session.getHostKey();
+        System.out.println("Connected – server key: "
+            + serverKey.getType() + " " + serverKey.getFingerPrint(jsch));
+
+        session.disconnect();
+    }
+}
+```
